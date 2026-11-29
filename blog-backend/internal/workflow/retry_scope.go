@@ -29,9 +29,11 @@ func validateRetryScope(steps []workflowdomain.WorkflowStep, parentID string) er
 				switch child.Type {
 				case "output", "approval_gate":
 				case "model":
-					if len(step.Steps) != 1 {
-						return denied
-					}
+					// A failed checkpoint or terminal child does not prove that
+					// no Provider request, billing or Tool effect occurred. The
+					// retry ledger only fences subsequent admissions. Hold even
+					// preview replays until exact per-iteration evidence exists.
+					return fmt.Errorf("%w: model iteration retry requires verified replay safety", ErrInvalid)
 				default:
 					return denied
 				}

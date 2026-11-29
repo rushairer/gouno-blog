@@ -589,3 +589,52 @@ func TestRetryScopeDeniesUnsafeGraphBeforeDispatch(t *testing.T) {
 		t.Fatalf("unsafe retry recorded %d steps: %v", count, err)
 	}
 }
+
+func TestModelIterationRetryHeldBeforeDispatch(t *testing.T) {
+	for _, dryRun := range []bool{false, true} {
+		t.Run(fmt.Sprintf("preview-%t", dryRun), func(t *testing.T) {
+			db := openWorkflowIntegrationDB(t)
+			t.Cleanup(func() { _ = db.Close() })
+			ctx := context.Background()
+			workflowID, versionID := createResourceQueryWorkflow(t, ctx, db, []map[string]any{
+				{"id": "batch", "type": "for_each", "collection_pointer": "/input/items", "max_items": 3, "continue_on_error": true,
+					"steps": []map[string]any{{"id": "model", "type": "model", "agent_id": 1}}},
+			})
+			t.Cleanup(func() { cleanupResourceQueryFixture(t, ctx, db, workflowID, versionID, 0) })
+			service := &Service{execution: newTestExecutionCoordinator(db), admission: newTestRunAdmissionCoordinator(db), definitions: workflowrepository.NewDefinitionRepository(db)}
+			var sourceID int64
+			if err := db.QueryRowContext(ctx, `INSERT INTO ai_workflow_runs(workflow_id,workflow_version_id,status,input,trigger_kind,dry_run)
+				VALUES($1,$2,'succeeded','{"items":[{}]}','manual',$3) RETURNING id`, workflowID, versionID, dryRun).Scan(&sourceID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ExecContext(ctx, `INSERT INTO ai_workflow_step_runs(workflow_run_id,step_id,step_type,iteration,status)
+				VALUES($1,'model','model',0,'failed')`, sourceID); err != nil {
+				t.Fatal(err)
+			}
+			if retry, err := service.RetryFailed(ctx, sourceID, "model", []int{0}, nil); retry != nil || !errors.Is(err, ErrInvalid) {
+				t.Fatalf("model retry admission: retry=%v err=%v", retry, err)
+			}
+			var count int
+			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ai_workflow_runs WHERE retry_of_run_id=$1`, sourceID).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("denied admission persisted %d runs: %v", count, err)
+			}
+			// A historical admission may already own the ledger index.
+			// Its acknowledged execution claim still cannot dispatch a model.
+			var retryID int64
+			if err := db.QueryRowContext(ctx, `INSERT INTO ai_workflow_runs(workflow_id,workflow_version_id,input,trigger_kind,retry_of_run_id,retry_step_id,retry_iterations,dry_run)
+				VALUES($1,$2,'{"items":[{}]}','retry',$3,'batch','[0]',$4) RETURNING id`, workflowID, versionID, sourceID, dryRun).Scan(&retryID); err != nil {
+				t.Fatal(err)
+			}
+			if err := service.execute(ctx, retryID); !errors.Is(err, errWorkflowEvidenceUnconfirmed) || !errors.Is(err, ErrInvalid) {
+				t.Fatalf("historical model retry not held by graph policy: %v", err)
+			}
+			assertExecutionFenceStatus(t, db, retryID, "running")
+			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ai_workflow_step_runs WHERE workflow_run_id=$1`, retryID).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("held retry recorded %d steps: %v", count, err)
+			}
+			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ai_agent_runs WHERE workflow_run_id=$1`, retryID).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("held retry created %d Agent runs: %v", count, err)
+			}
+		})
+	}
+}

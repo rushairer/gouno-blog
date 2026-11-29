@@ -18,7 +18,7 @@ func TestRetryScopeRequiresIsolatedBatch(t *testing.T) {
 		steps []workflowdomain.WorkflowStep
 		valid bool
 	}{
-		{"single model", []workflowdomain.WorkflowStep{{ID: "query", Type: "resource_query"}, batch(model), output}, true},
+		{"single model", []workflowdomain.WorkflowStep{{ID: "query", Type: "resource_query"}, batch(model), output}, false},
 		{"pure batch", []workflowdomain.WorkflowStep{batch(output)}, true},
 		{"outer model", []workflowdomain.WorkflowStep{model, batch(output)}, false},
 		{"outer interaction", []workflowdomain.WorkflowStep{batch(output), {ID: "ask", Type: "human_interaction"}}, false},
