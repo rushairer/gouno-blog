@@ -125,3 +125,23 @@ func TestWorkflowForEachEvidenceStopDrainsOnlyAssignedSiblings(t *testing.T) {
 		t.Fatalf("parallel evidence stop err=%v started=%d", err, store.started.Load())
 	}
 }
+
+func TestWorkflowInvalidModelCheckpointStopsBeforeApprovalRead(t *testing.T) {
+	for _, raw := range []json.RawMessage{
+		json.RawMessage("null"),
+		json.RawMessage(`{"id":73,"agent_id":9,"workflow_run_id":99,"workflow_version_id":21,"status":"succeeded"}`),
+		json.RawMessage(`{"id":73,"agent_id":9,"workflow_run_id":15,"workflow_version_id":99,"status":"succeeded"}`),
+		json.RawMessage(`{"id":73,"agent_id":99,"workflow_run_id":15,"workflow_version_id":21,"status":"succeeded"}`),
+	} {
+		store := &checkpointEvidenceStore{found: true, readOutput: raw}
+		s := &Service{execution: &ExecutionCoordinator{store: store}}
+		doc := map[string]any{"input": map[string]any{}, "steps": map[string]any{}}
+		// Neither the child reader nor approval/resource ports are installed.
+		// Invalid evidence must stop before any of these are called.
+		_, _, _, _, err := s.executeSteps(context.Background(), &workflowdomain.WorkflowRun{ID: 15, WorkflowVersionID: 21},
+			[]workflowdomain.WorkflowStep{{ID: "model", Type: "model", AgentID: 9}}, doc, nil, nil)
+		if !errors.Is(err, errWorkflowEvidenceUnconfirmed) || store.writes != 0 || len(doc["steps"].(map[string]any)) != 0 {
+			t.Fatalf("invalid checkpoint err=%v writes=%d", err, store.writes)
+		}
+	}
+}

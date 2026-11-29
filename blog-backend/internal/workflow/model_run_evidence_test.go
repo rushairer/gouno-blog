@@ -95,3 +95,64 @@ func TestWorkflowModelRequiresConfirmedAdmissionAndOutcome(t *testing.T) {
 		})
 	}
 }
+
+func TestConfirmedWorkflowModelCheckpointUsesExactChildIdentity(t *testing.T) {
+	parent := &workflowdomain.WorkflowRun{ID: 15, WorkflowVersionID: 21}
+	const childID int64 = 9007199254740993
+	agentID := int64(9)
+	snapshot := domain.AgentRun{
+		ID: childID, AgentID: agentID, Status: domain.AgentRunAwaitingApproval,
+		WorkflowRunID: &parent.ID, WorkflowVersionID: &parent.WorkflowVersionID,
+	}
+	observed := snapshot
+	observed.Status = domain.AgentRunSucceeded
+	foreign := observed
+	foreign.ID--
+	foreignParent := observed
+	otherParent := int64(99)
+	foreignParent.WorkflowRunID = &otherParent
+	foreignVersion := observed
+	otherVersion := int64(22)
+	foreignVersion.WorkflowVersionID = &otherVersion
+	foreignAgent := observed
+	foreignAgent.AgentID++
+	raw, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		raw json.RawMessage
+		observed *domain.AgentRun
+		readErr error
+		wantReads int
+		wantOK bool
+	}{
+		{"exact ID", raw, &observed, nil, 1, true},
+		{"missing child", raw, nil, nil, 1, false},
+		{"read error", raw, nil, errCheckpointInjected, 1, false},
+		{"foreign child ID", raw, &foreign, nil, 1, false},
+		{"foreign parent", raw, &foreignParent, nil, 1, false},
+		{"foreign version", raw, &foreignVersion, nil, 1, false},
+		{"foreign Agent", raw, &foreignAgent, nil, 1, false},
+		{"null snapshot", json.RawMessage("null"), &observed, nil, 0, false},
+		{"fractional ID", json.RawMessage(`{"id":73.5,"agent_id":9,"workflow_run_id":15,"workflow_version_id":21,"status":"succeeded"}`), &observed, nil, 0, false},
+		{"missing parent", json.RawMessage(`{"id":73,"agent_id":9,"workflow_version_id":21,"status":"succeeded"}`), &observed, nil, 0, false},
+		{"failed snapshot", json.RawMessage(`{"id":73,"agent_id":9,"workflow_run_id":15,"workflow_version_id":21,"status":"failed"}`), &observed, nil, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &modelRunEvidenceStub{observed: tc.observed, readErr: tc.readErr}
+			got, err := confirmedWorkflowModelCheckpoint(context.Background(), stub, parent, agentID, tc.raw)
+			if tc.wantOK {
+				if err != nil || got != childID {
+					t.Fatalf("child ID=%d error=%v", got, err)
+				}
+			} else if got != 0 || !errors.Is(err, errWorkflowEvidenceUnconfirmed) {
+				t.Fatalf("unconfirmed child ID=%d error=%v", got, err)
+			}
+			if stub.reads != tc.wantReads || stub.queuedCalls != 0 || stub.live != 0 || stub.preview != 0 {
+				t.Fatalf("unexpected calls: %+v", stub)
+			}
+		})
+	}
+}
