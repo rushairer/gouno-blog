@@ -60,3 +60,28 @@ func runWorkflowModel(ctx context.Context, runner workflowModelRunner, parent *w
 	}
 	return observed, agentRunOutcomeError(observed)
 }
+
+// A cached model output is also used as authority for importing executed
+// approval targets. Parse its identifiers as int64, not generic JSON floats,
+// and verify the live child belongs to the same immutable parent and Agent.
+// This read does not authorize any Provider replay.
+func confirmedWorkflowModelCheckpoint(ctx context.Context, reader interface {
+	GetRun(context.Context, int64) (*domain.AgentRun, error)
+}, parent *workflowdomain.WorkflowRun, agentID int64, raw json.RawMessage) (int64, error) {
+	var snapshot domain.AgentRun
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		return 0, unconfirmedWorkflowEvidence(err)
+	}
+	if !matchesWorkflowModel(&snapshot, parent, agentID) ||
+		(snapshot.Status != domain.AgentRunSucceeded && snapshot.Status != domain.AgentRunAwaitingApproval) {
+		return 0, unconfirmedWorkflowEvidence(fmt.Errorf("model checkpoint identity or completion not confirmed"))
+	}
+	observed, err := reader.GetRun(ctx, snapshot.ID)
+	if err != nil {
+		return 0, unconfirmedWorkflowEvidence(err)
+	}
+	if !matchesWorkflowModel(observed, parent, agentID) || observed.ID != snapshot.ID {
+		return 0, unconfirmedWorkflowEvidence(fmt.Errorf("model checkpoint child identity not confirmed"))
+	}
+	return snapshot.ID, nil
+}

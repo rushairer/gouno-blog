@@ -1074,7 +1074,11 @@ func (s *Service) executeSteps(ctx context.Context, run *workflowdomain.Workflow
 					return nil, awaiting, totalInput, totalOutput, unconfirmedWorkflowEvidence(decodeErr)
 				}
 				if step.Type == "model" {
-					stepOutput, err = s.enrichApprovedModelOutput(ctx, run.ID, stepOutput)
+					childID, evidenceErr := confirmedWorkflowModelCheckpoint(ctx, s.runner, run, step.AgentID, previous)
+					if evidenceErr != nil {
+						return nil, awaiting, totalInput, totalOutput, evidenceErr
+					}
+					stepOutput, err = s.enrichApprovedModelOutput(ctx, run.ID, childID, stepOutput)
 					if err != nil {
 						return nil, awaiting, totalInput, totalOutput, err
 					}
@@ -1416,16 +1420,12 @@ func (s *Service) executeSteps(ctx context.Context, run *workflowdomain.Workflow
 // enrichApprovedModelOutput turns an approved proposal into a typed downstream
 // resource artifact. This keeps generated resources inside the workflow data
 // flow instead of asking the operator to re-select them as top-level inputs.
-func (s *Service) enrichApprovedModelOutput(ctx context.Context, workflowRunID int64, output any) (any, error) {
+func (s *Service) enrichApprovedModelOutput(ctx context.Context, workflowRunID, childID int64, output any) (any, error) {
 	value, ok := output.(map[string]any)
-	if !ok {
-		return output, nil
+	if !ok || childID <= 0 {
+		return nil, unconfirmedWorkflowEvidence(errors.New("invalid confirmed model checkpoint"))
 	}
-	rawRunID, ok := value["id"].(float64)
-	if !ok || rawRunID <= 0 {
-		return output, nil
-	}
-	approvals, err := s.approvalTargets.ListExecutedTargets(ctx, int64(rawRunID))
+	approvals, err := s.approvalTargets.ListExecutedTargets(ctx, childID)
 	if err != nil {
 		return nil, err
 	}
