@@ -670,13 +670,27 @@ func TestExecutionAmbiguousLegacyCheckpointGraphPreservesClaim(t *testing.T) {
 			if err := definitions.Save(ctx, value, nil); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _, _ = db.Exec("DELETE FROM ai_workflows WHERE id=$1", value.ID) })
+			t.Cleanup(func() {
+				// Versions RESTRICT deletion of their parent definition.
+				// Remove only this fixture's version after its run cleanup.
+				if _, err := db.ExecContext(ctx, `DELETE FROM ai_workflow_versions WHERE id=$1 AND workflow_id=$2`, value.VersionID, value.ID); err != nil {
+					t.Errorf("delete checkpoint coordinate fixture version: %v", err)
+					return
+				}
+				if _, err := db.ExecContext(ctx, `DELETE FROM ai_workflows WHERE id=$1`, value.ID); err != nil {
+					t.Errorf("delete checkpoint coordinate fixture definition: %v", err)
+				}
+			})
 			var runID int64
 			if err := db.QueryRow(`INSERT INTO ai_workflow_runs(workflow_id,workflow_version_id,status,input,trigger_kind)
 				VALUES($1,$2,'queued','{"items":[1,2]}','manual') RETURNING id`, value.ID, value.VersionID).Scan(&runID); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _, _ = db.Exec("DELETE FROM ai_workflow_runs WHERE id=$1", runID) })
+			t.Cleanup(func() {
+				if _, err := db.ExecContext(ctx, `DELETE FROM ai_workflow_runs WHERE id=$1 AND workflow_id=$2`, runID, value.ID); err != nil {
+					t.Errorf("delete checkpoint coordinate fixture run: %v", err)
+				}
+			})
 			// No model runner is installed; reaching model dispatch would
 			// panic rather than fabricate a successful observation.
 			service := &Service{definitions: definitions, execution: newTestExecutionCoordinator(db)}
