@@ -636,3 +636,77 @@ func TestExecutionForEachCheckpointLossStopsUnassignedIterations(t *testing.T) {
 		t.Fatalf("checkpoint rows=%d first=%d err=%v", count, first, err)
 	}
 }
+
+func TestExecutionAmbiguousLegacyCheckpointGraphPreservesClaim(t *testing.T) {
+	db := testsupport.OpenTestDB(t)
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	definitions := workflowrepository.NewDefinitionRepository(db)
+	// DefinitionRepository.Save creates a human-authored definition and
+	// version; use a real disposable Blog principal, not a system override.
+	var principalID int64
+	if err := db.QueryRowContext(ctx, `INSERT INTO blog_principals(issuer,subject) VALUES($1,$2) RETURNING id`,
+		"https://fixture.test", fmt.Sprintf("checkpoint-coordinate-%d", time.Now().UnixNano())).Scan(&principalID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.ExecContext(ctx, `DELETE FROM blog_principals WHERE id=$1`, principalID); err != nil {
+			t.Error(err)
+		}
+	})
+	for name, steps := range ambiguousCheckpointGraphs() {
+		t.Run(name, func(t *testing.T) {
+			// The repository fixture deliberately bypasses current authoring
+			// validation to represent a historical immutable version.
+			value := &workflowdomain.Workflow{
+				Name:                     fmt.Sprintf("checkpoint-coordinate-%s-%d", name, time.Now().UnixNano()),
+				Timezone:                 "UTC",
+				InputSchema:              json.RawMessage(`{"type":"object"}`),
+				Steps:                    steps,
+				ResourceQueryEmptyPolicy: "succeed",
+				ResourceQueryPreview:     json.RawMessage(`[]`),
+				CreatedByPrincipalID:     &principalID,
+			}
+			if err := definitions.Save(ctx, value, nil); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				// Versions RESTRICT deletion of their parent definition.
+				// Remove only this fixture's version after its run cleanup.
+				if _, err := db.ExecContext(ctx, `DELETE FROM ai_workflow_versions WHERE id=$1 AND workflow_id=$2`, value.VersionID, value.ID); err != nil {
+					t.Errorf("delete checkpoint coordinate fixture version: %v", err)
+					return
+				}
+				if _, err := db.ExecContext(ctx, `DELETE FROM ai_workflows WHERE id=$1`, value.ID); err != nil {
+					t.Errorf("delete checkpoint coordinate fixture definition: %v", err)
+				}
+			})
+			var runID int64
+			if err := db.QueryRow(`INSERT INTO ai_workflow_runs(workflow_id,workflow_version_id,status,input,trigger_kind)
+				VALUES($1,$2,'queued','{"items":[1,2]}','manual') RETURNING id`, value.ID, value.VersionID).Scan(&runID); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if _, err := db.ExecContext(ctx, `DELETE FROM ai_workflow_runs WHERE id=$1 AND workflow_id=$2`, runID, value.ID); err != nil {
+					t.Errorf("delete checkpoint coordinate fixture run: %v", err)
+				}
+			})
+			// No model runner is installed; reaching model dispatch would
+			// panic rather than fabricate a successful observation.
+			service := &Service{definitions: definitions, execution: newTestExecutionCoordinator(db)}
+			if err := service.execute(ctx, runID); !errors.Is(err, errWorkflowEvidenceUnconfirmed) || !errors.Is(err, ErrInvalid) {
+				t.Fatalf("execution error=%v", err)
+			}
+			assertExecutionFenceStatus(t, db, runID, "running")
+			var checkpoints, children int
+			if err := db.QueryRow(`SELECT
+				(SELECT count(*) FROM ai_workflow_step_runs WHERE workflow_run_id=$1),
+				(SELECT count(*) FROM ai_agent_runs WHERE workflow_run_id=$1)`, runID).Scan(&checkpoints, &children); err != nil {
+				t.Fatal(err)
+			}
+			if checkpoints != 0 || children != 0 {
+				t.Fatalf("ambiguous graph dispatched: checkpoints=%d children=%d", checkpoints, children)
+			}
+		})
+	}
+}

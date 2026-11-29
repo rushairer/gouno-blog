@@ -430,6 +430,11 @@ func (s *Service) ValidateDraft(value *workflowdomain.Workflow) error {
 }
 
 func (s *Service) validateSteps(steps []workflowdomain.WorkflowStep, depth int) error {
+	if depth == 0 {
+		if err := validateCheckpointCoordinates(steps); err != nil {
+			return err
+		}
+	}
 	if depth > 3 || len(steps) > 50 {
 		return fmt.Errorf("%w: workflow nesting or step limit exceeded", ErrInvalid)
 	}
@@ -681,6 +686,9 @@ func (s *Service) RetryFailed(ctx context.Context, runID int64, childStepID stri
 	if err := json.Unmarshal(rawSteps, &steps); err != nil {
 		return nil, err
 	}
+	if err := validateCheckpointCoordinates(steps); err != nil {
+		return nil, err
+	}
 	parentStepID := findForEachParent(steps, childStepID)
 	if parentStepID == "" {
 		return nil, fmt.Errorf("%w: child step %q is not inside a for_each", ErrInvalid, childStepID)
@@ -768,6 +776,9 @@ func (s *Service) queue(ctx context.Context, id int64, dryRun bool, input json.R
 // workflow run is persisted. This keeps disabled starter templates harmless
 // until their linked Agent has been deliberately enabled.
 func (s *Service) validateRunnableSteps(ctx context.Context, steps []workflowdomain.WorkflowStep, document map[string]any) error {
+	if err := validateCheckpointCoordinates(steps); err != nil {
+		return err
+	}
 	for _, step := range steps {
 		switch step.Type {
 		case "model":
@@ -999,6 +1010,9 @@ func (s *Service) executeClaimed(ctx context.Context, run *workflowdomain.Workfl
 	var steps []workflowdomain.WorkflowStep
 	if err := json.Unmarshal(stepsRaw, &steps); err != nil {
 		return workflowExecutionOutcome{}, err
+	}
+	if err := validateCheckpointCoordinates(steps); err != nil {
+		return workflowExecutionOutcome{}, unconfirmedWorkflowEvidence(err)
 	}
 	if err := validateRetryRunScope(run, steps); err != nil {
 		return workflowExecutionOutcome{}, unconfirmedWorkflowEvidence(err)
