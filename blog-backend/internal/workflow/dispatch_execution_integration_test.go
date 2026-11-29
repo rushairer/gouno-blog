@@ -650,6 +650,7 @@ func TestExecutionAmbiguousLegacyCheckpointGraphPreservesClaim(t *testing.T) {
 				Name: fmt.Sprintf("checkpoint-coordinate-%s-%d", name, time.Now().UnixNano()),
 				Timezone: "UTC", InputSchema: json.RawMessage(`{"type":"object"}`),
 				Steps: steps, ResourceQueryEmptyPolicy: "succeed",
+				ResourceQueryPreview: json.RawMessage(`[]`),
 			}
 			if err := definitions.Save(ctx, value, nil); err != nil {
 				t.Fatal(err)
