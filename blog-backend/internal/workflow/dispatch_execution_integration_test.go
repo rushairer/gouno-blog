@@ -642,15 +642,30 @@ func TestExecutionAmbiguousLegacyCheckpointGraphPreservesClaim(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	ctx := context.Background()
 	definitions := workflowrepository.NewDefinitionRepository(db)
+	// DefinitionRepository.Save creates a human-authored definition and
+	// version; use a real disposable Blog principal, not a system override.
+	var principalID int64
+	if err := db.QueryRowContext(ctx, `INSERT INTO blog_principals(issuer,subject) VALUES($1,$2) RETURNING id`,
+		"https://fixture.test", fmt.Sprintf("checkpoint-coordinate-%d", time.Now().UnixNano())).Scan(&principalID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.ExecContext(ctx, `DELETE FROM blog_principals WHERE id=$1`, principalID); err != nil {
+			t.Error(err)
+		}
+	})
 	for name, steps := range ambiguousCheckpointGraphs() {
 		t.Run(name, func(t *testing.T) {
 			// The repository fixture deliberately bypasses current authoring
 			// validation to represent a historical immutable version.
 			value := &workflowdomain.Workflow{
-				Name: fmt.Sprintf("checkpoint-coordinate-%s-%d", name, time.Now().UnixNano()),
-				Timezone: "UTC", InputSchema: json.RawMessage(`{"type":"object"}`),
-				Steps: steps, ResourceQueryEmptyPolicy: "succeed",
-				ResourceQueryPreview: json.RawMessage(`[]`),
+				Name:                     fmt.Sprintf("checkpoint-coordinate-%s-%d", name, time.Now().UnixNano()),
+				Timezone:                 "UTC",
+				InputSchema:              json.RawMessage(`{"type":"object"}`),
+				Steps:                    steps,
+				ResourceQueryEmptyPolicy: "succeed",
+				ResourceQueryPreview:     json.RawMessage(`[]`),
+				CreatedByPrincipalID:     &principalID,
 			}
 			if err := definitions.Save(ctx, value, nil); err != nil {
 				t.Fatal(err)
