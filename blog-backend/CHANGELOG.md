@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Require exactly one acknowledged row for approval claim, rejection, completion and target linkage. Preserve unknown storage failures rather than reporting a reviewer conflict; an unconfirmed claim cannot dispatch an effect.
+
 - Persist each Workflow model child admission with its exact Step ID and iteration coordinate in the same PostgreSQL statement; retain the admission after child deletion and require it at claim, observation and checkpoint reuse. Historical linked children without evidence fail closed; this does not authorize Provider replay.
 
 - Bind Agent execution claims to the persisted Workflow parent mode and version; reject live/preview mismatches and incomplete Workflow links before Provider dispatch without changing standalone live admission.
