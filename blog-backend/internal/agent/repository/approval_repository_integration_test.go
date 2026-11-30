@@ -159,3 +159,53 @@ func TestReconcileApprovalRunPreservesClaimedExecution(t *testing.T) {
 		t.Fatalf("post-execution reconciliation = run:%s approval:%s", run.Status, approval.Status)
 	}
 }
+
+type approvalTransitionResult struct {
+	affected int64
+	err      error
+}
+
+func (r approvalTransitionResult) LastInsertId() (int64, error) {
+	return 0, errors.New("not supported")
+}
+
+func (r approvalTransitionResult) RowsAffected() (int64, error) {
+	return r.affected, r.err
+}
+
+type approvalTransitionWriter struct {
+	result sql.Result
+}
+
+func (w approvalTransitionWriter) ExecContext(context.Context, string, ...any) (sql.Result, error) {
+	return w.result, nil
+}
+
+func TestApprovalTransitionsRequireExactAcknowledgement(t *testing.T) {
+	ackLost := errors.New("row count acknowledgement lost")
+	for _, tc := range []struct {
+		name     string
+		result   approvalTransitionResult
+		expected error
+	}{
+		{name: "exactly one", result: approvalTransitionResult{affected: 1}},
+		{name: "no row", expected: sql.ErrNoRows},
+		{name: "unknown count", result: approvalTransitionResult{affected: 1, err: ackLost}, expected: ackLost},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writer := approvalTransitionWriter{result: tc.result}
+			for _, err := range []error{
+				requireApprovalTransition(tc.result),
+				completeApprovalOn(context.Background(), writer, 1, domain.ApprovalExecuted, ""),
+				setApprovalTargetOn(context.Background(), writer, 1, 2),
+			} {
+				if !errors.Is(err, tc.expected) {
+					t.Fatalf("transition error = %v, want %v", err, tc.expected)
+				}
+			}
+		})
+	}
+	if err := requireApprovalTransition(approvalTransitionResult{affected: 2}); err == nil || errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("unexpected multi-row acknowledgement accepted or misclassified: %v", err)
+	}
+}
