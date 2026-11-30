@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Project historical Agent and Workflow failure notification bodies into fixed summaries on notification and Analytics alert reads; preserve stored evidence, links and unrelated notification content.
+
 - Redact historical image generation failure event diagnostics at Workflow and Agent read boundaries without rewriting stored evidence or unrelated event payloads.
 
 - Redact historical Workflow Run and Step diagnostics on admin reads, including model checkpoint root error fields and failed ForEach item wrappers, without modifying source evidence or unrelated business payloads.
