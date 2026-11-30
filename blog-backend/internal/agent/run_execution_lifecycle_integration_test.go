@@ -362,6 +362,10 @@ func TestAgentExecutionClaimMatchesPersistedWorkflowMode(t *testing.T) {
 			if tc.version {
 				run.WorkflowVersionID = &workflowVersionID
 			}
+			if tc.parent && tc.version {
+				stepID, iteration := "model", -1
+				run.WorkflowStepID, run.WorkflowIteration = &stepID, &iteration
+			}
 			if err := repo.CreateRun(ctx, run); err != nil {
 				t.Fatal(err)
 			}
@@ -450,6 +454,9 @@ func TestWorkflowModelAdmissionRetainsExactCoordinate(t *testing.T) {
 		}
 	}
 	assertDuplicate()
+	if err := repo.StartRun(ctx, first.ID, false); err != nil {
+		t.Fatalf("matching retained admission could not claim child: %v", err)
+	}
 	if _, err := db.Exec(`DELETE FROM ai_agent_runs WHERE id=$1`, first.ID); err != nil {
 		t.Fatal(err)
 	}
