@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Persist each Workflow model child admission with its exact Step ID and iteration coordinate in the same PostgreSQL statement; retain the admission after child deletion and require it at claim, observation and checkpoint reuse. Historical linked children without evidence fail closed; this does not authorize Provider replay.
+
 - Bind Agent execution claims to the persisted Workflow parent mode and version; reject live/preview mismatches and incomplete Workflow links before Provider dispatch without changing standalone live admission.
 
 - Apply the locked Agent input estimate to the complete model input envelope before Provider invocation, including publication, preview and final-synthesis instructions and actually offered Tool definitions. Reject oversized turns without dispatch or fabricated usage; retain the approximate byte-based contract.
