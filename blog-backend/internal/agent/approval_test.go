@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	workflowdomain "github.com/rushairer/blog-backend/internal/workflow/domain"
 	"testing"
 
@@ -216,5 +217,40 @@ func TestListMediaCandidateEventsWithoutWorkflowRunIsEmpty(t *testing.T) {
 	}
 	if len(got) != 0 || events.lastListRunID != 0 {
 		t.Fatalf("run=%d events=%#v", events.lastListRunID, got)
+	}
+}
+
+func TestApprovalEventReadsProjectHistoricalImageDiagnostics(t *testing.T) {
+	runID := int64(73)
+	const private = "PRIVATE_FIXTURE_PROVIDER_CAUSE"
+	event := &workflowdomain.WorkflowRunEvent{
+		ID: 9, EventType: "image_generation_outcome_uncertain",
+		Payload: json.RawMessage(`{"candidate_id":9007199254740993,"error_code":"outcome_uncertain","error_message":"PRIVATE_FIXTURE_PROVIDER_CAUSE"}`),
+	}
+	store := &workflowEventStub{listed: []*workflowdomain.WorkflowRunEvent{event}}
+	svc := &ApprovalService{
+		mediaCandidates: &mediaCandidateLookupStub{candidate: &domain.MediaCandidate{WorkflowRunID: &runID}},
+		workflowEvents: store,
+	}
+	for _, read := range []func(context.Context) ([]*workflowdomain.WorkflowRunEvent, error){
+		func(ctx context.Context) ([]*workflowdomain.WorkflowRunEvent, error) {
+			return svc.ListMediaCandidateEvents(ctx, 5)
+		},
+		func(ctx context.Context) ([]*workflowdomain.WorkflowRunEvent, error) {
+			return svc.ListWorkflowRunEvents(ctx, runID)
+		},
+	} {
+		got, err := read(context.Background())
+		if err != nil || len(got) != 1 || got[0] == event || store.lastListRunID != runID {
+			t.Fatalf("read failed: %#v %v", got, err)
+		}
+		raw := string(got[0].Payload)
+		if strings.Contains(raw, private) || !strings.Contains(raw, `"candidate_id":9007199254740993`) ||
+			!strings.Contains(raw, "provider outcome unconfirmed; manual reconciliation required") {
+			t.Fatalf("unsafe or incomplete projected event: %s", raw)
+		}
+	}
+	if !strings.Contains(string(event.Payload), private) {
+		t.Fatal("source event was mutated")
 	}
 }
