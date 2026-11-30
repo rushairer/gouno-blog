@@ -662,7 +662,7 @@ func (ctrl *Controller) ListRuns(c *gin.Context) {
 		controllerutil.WriteDomainError(c, err)
 		return
 	}
-	controllerutil.WritePaginated(c, items, total, page, pageSize)
+	controllerutil.WritePaginated(c, agentservice.RunResponseSnapshots(items), total, page, pageSize)
 }
 
 func (ctrl *Controller) DeleteRun(c *gin.Context) {
@@ -692,7 +692,7 @@ func (ctrl *Controller) GetRun(c *gin.Context) {
 		controllerutil.WriteDomainError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gouno.NewSuccessResponse(gin.H{"run": run, "tool_calls": calls}))
+	c.JSON(http.StatusOK, gouno.NewSuccessResponse(gin.H{"run": agentservice.RunResponseSnapshot(run), "tool_calls": agentservice.ToolCallResponseSnapshots(calls)}))
 }
 
 func (ctrl *Controller) ToolCatalog(c *gin.Context) {
