@@ -7,6 +7,14 @@ import (
 	"github.com/rushairer/blog-backend/internal/provider"
 )
 
+var errEmptyResourceQuery = fmt.Errorf("%w: resource query returned no matching resources", ErrInvalid)
+
+// Only this locally constructed diagnostic can carry a detailed Agent failure
+// into persisted Workflow messages. The raw child error is not copied here.
+type agentExecutionDiagnostic string
+
+func (e agentExecutionDiagnostic) Error() string { return string(e) }
+
 func agentRunExecutionError(run *domain.AgentRun) error {
 	message := "Inspect this Agent run's error details for the underlying cause."
 	if run.ErrorCode != nil {
@@ -14,7 +22,11 @@ func agentRunExecutionError(run *domain.AgentRun) error {
 			message = summary
 		}
 	}
-	return fmt.Errorf("Agent run %d %s: %s", run.ID, run.Status, message)
+	status := domain.AgentRunFailed
+	if run.Status == domain.AgentRunCancelled {
+		status = domain.AgentRunCancelled
+	}
+	return agentExecutionDiagnostic(fmt.Sprintf("Agent run %d %s: %s", run.ID, status, message))
 }
 
 // A returned worker is not evidence of a completed Agent run. In particular,

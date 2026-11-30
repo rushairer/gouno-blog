@@ -1131,7 +1131,7 @@ func (s *Service) executeSteps(ctx context.Context, run *workflowdomain.Workflow
 						break
 					}
 					if emptyPolicy == "fail" {
-						err = fmt.Errorf("%w: resource query returned no matching resources", ErrInvalid)
+						err = errEmptyResourceQuery
 						break
 					}
 					document["steps"].(map[string]any)[step.ID] = stepOutput
@@ -1208,7 +1208,7 @@ func (s *Service) executeSteps(ctx context.Context, run *workflowdomain.Workflow
 					break
 				}
 				if emptyPolicy == "fail" {
-					err = fmt.Errorf("%w: resource query returned no matching resources", ErrInvalid)
+					err = errEmptyResourceQuery
 					break
 				}
 				if checkpointErr := s.recordStep(ctx, run.ID, step, iteration, nil, stepOutput, started, nil); checkpointErr != nil {
@@ -1571,15 +1571,31 @@ func (s *Service) recordStep(ctx context.Context, runID int64, step workflowdoma
 	return nil
 }
 
+// safeError is a persistence/notification boundary, not a truncation helper.
+// Keep the original error on the internal execution path, never in Run records.
 func safeError(err error) string {
 	if err == nil {
 		return ""
 	}
-	message := err.Error()
-	if len(message) > 1000 {
-		message = message[:1000]
+	var agentFailure agentExecutionDiagnostic
+	switch {
+	case errors.As(err, &agentFailure):
+		return agentFailure.Error()
+	case errors.Is(err, errEmptyResourceQuery):
+		return "invalid workflow: resource query returned no matching resources"
+	case errors.Is(err, ErrInvalid):
+		return "invalid workflow: check the run input and step configuration"
+	case errors.Is(err, ErrNotFound):
+		return "workflow resource not found"
+	case errors.Is(err, ErrConflict):
+		return "workflow state conflict"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "workflow operation timed out"
+	case errors.Is(err, context.Canceled):
+		return "workflow operation cancelled"
+	default:
+		return "workflow execution failed; inspect server diagnostics"
 	}
-	return message
 }
 
 func (s *Service) ListRuns(ctx context.Context, workflowID int64) ([]*workflowdomain.WorkflowRun, error) {

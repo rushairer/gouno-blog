@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Redact arbitrary Workflow execution failure causes before storing Run/Step/event/iteration diagnostics or sending failure notifications; retain locally classified Agent and empty-resource diagnostics.
+
 - Preserve the actual client correlation header flag on audited text transport failures instead of inferring it from the presence of a local audit observer. No new header, replay, or upstream receipt guarantee is introduced.
 
 - Require exactly one acknowledged row for approval claim, rejection, completion and target linkage. Preserve unknown storage failures rather than reporting a reviewer conflict; an unconfirmed claim cannot dispatch an effect.
