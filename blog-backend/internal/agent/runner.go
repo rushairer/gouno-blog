@@ -143,9 +143,11 @@ func (r *Runner) queue(ctx context.Context, agentID int64, trigger domain.AgentT
 		WorkflowIteration: workflowIteration,
 	}
 	if err := r.runs.CreateRun(ctx, run); err != nil {
-		if dberror.IsConstraintError(err) {
+		if workflowStepID == nil && dberror.IsConstraintError(err) {
 			return nil, ErrAlreadyRunning
 		}
+		// A coordinate conflict may represent a prior admitted child, not a
+		// harmless rejection. Preserve the original error for Workflow quarantine.
 		return nil, err
 	}
 	return run, nil
