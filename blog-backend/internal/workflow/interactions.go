@@ -47,7 +47,11 @@ func (s *InteractionService) ListPendingInteractions(ctx context.Context) ([]*wo
 }
 
 func (s *InteractionService) ListWorkflowRunEvents(ctx context.Context, runID int64) ([]*workflowdomain.WorkflowRunEvent, error) {
-	return s.store.ListWorkflowRunEvents(ctx, runID)
+	items, err := s.store.ListWorkflowRunEvents(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	return workflowdomain.WorkflowEventResponseSnapshots(items), nil
 }
 
 func (s *InteractionService) ResolveInteraction(ctx context.Context, id int64, token string, response json.RawMessage, principalID int64) (*workflowdomain.WorkflowInteractionTask, error) {
