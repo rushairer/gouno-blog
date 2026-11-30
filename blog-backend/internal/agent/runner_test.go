@@ -646,3 +646,85 @@ func TestRunnerInputLimitIncludesCompleteOfferedEnvelope(t *testing.T) {
 		})
 	}
 }
+
+type diagnosticToolRuns struct {
+	*modelBoundaryRuns
+	status  domain.ToolCallStatus
+	message string
+}
+
+func (s *diagnosticToolRuns) CreateToolCall(_ context.Context, call *domain.AgentToolCall) error {
+	s.toolRows++
+	call.ID = 73
+	return nil
+}
+
+func (s *diagnosticToolRuns) FinishToolCall(_ context.Context, _ int64, status domain.ToolCallStatus, _ json.RawMessage, message *string) error {
+	s.status = status
+	if message != nil {
+		s.message = *message
+	}
+	return nil
+}
+
+type diagnosticRunLifecycle struct {
+	recordingRunLifecycle
+	message string
+}
+
+func (s *diagnosticRunLifecycle) FinishRun(ctx context.Context, id int64, status domain.AgentRunStatus, summary string, input, output int64, code, message *string) error {
+	if message != nil {
+		s.message = *message
+	}
+	return s.recordingRunLifecycle.FinishRun(ctx, id, status, summary, input, output, code, message)
+}
+
+type diagnosticRunNotifications struct {
+	message string
+	calls   int
+}
+
+func (s *diagnosticRunNotifications) Create(_ context.Context, _ int64, _, _, message, _, _ string) error {
+	s.calls++
+	s.message = message
+	return nil
+}
+
+func TestRunnerToolFailureRedactsAllOutwardDiagnostics(t *testing.T) {
+	raw := errors.New("private database locator /srv/private/tool-fixture")
+	versionID := int64(9)
+	runs := &diagnosticToolRuns{modelBoundaryRuns: &modelBoundaryRuns{
+		run: &domain.AgentRun{ID: 1, AgentID: 2, SkillVersionID: &versionID},
+	}}
+	client := &modelBoundaryProvider{result: provider.Result{
+		InputTokens: 10, OutputTokens: 3,
+		ToolCalls: []provider.ToolCall{{ID: "call-read", Name: "read", Arguments: json.RawMessage(`{}`)}},
+	}}
+	lifecycle := &diagnosticRunLifecycle{}
+	notifications := &diagnosticRunNotifications{}
+	executed := 0
+	registry := tool.New(tool.Definition{Name: "read", Risk: tooldomain.ToolRiskRead,
+		Execute: func(context.Context, json.RawMessage) (any, error) {
+			executed++
+			return nil, raw
+		},
+	})
+	runner := &Runner{
+		runs: runs, tools: registry, lifecycle: lifecycle, notifications: notifications,
+		management: &modelBoundaryManagement{
+			agent: &domain.Agent{ID: 2, MonthlyTokenBudget: 10000},
+			skill: &domain.AgentSkill{Capabilities: []string{"read"}, MaxSteps: 2, MaxInputTokens: 10000, MaxOutputTokens: 100},
+			client: client,
+		},
+	}
+	err := runner.execute(context.Background(), 1, false)
+	if !errors.Is(err, raw) || executed != 1 || runs.toolRows != 1 || runs.status != domain.ToolCallRejected ||
+		lifecycle.calls != 1 || lifecycle.status != domain.AgentRunFailed || notifications.calls != 1 ||
+		len(client.requests) != 1 || lifecycle.inputTokens != 10 || lifecycle.outputTokens != 3 {
+		t.Fatalf("failure execution evidence changed: err=%v runs=%#v lifecycle=%#v", err, runs, lifecycle)
+	}
+	const want = "operation failed; inspect configuration and server diagnostics"
+	if runs.message != want || lifecycle.message != want || notifications.message != want {
+		t.Fatalf("unsafe diagnostics: tool=%q run=%q notification=%q", runs.message, lifecycle.message, notifications.message)
+	}
+}
