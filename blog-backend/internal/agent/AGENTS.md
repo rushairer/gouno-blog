@@ -79,3 +79,7 @@ Operational interpretation and remaining limitations: `../../../docs/quality/med
 
 
 - A Workflow-linked Agent Run must carry its validated Step ID and iteration index. Persist the new child and its unique (Workflow Run, Step ID, iteration) admission in one PostgreSQL statement before any Provider dispatch. Retain the original Agent Run ID and coordinate independently of Run deletion; never reopen a coordinate through ordinary lifecycle operations. A duplicate or uncertain insert is not permission to return an existing child or dispatch. The child claim requires the exact admission, matching Agent/version and a running parent in the requested mode. Historical linked rows without admissions fail closed; do not backfill them from output or infer dispatch/billing from missing audit evidence. This is local correlation, not Provider idempotency or replay authorization.
+
+## Outward failure diagnostics
+
+- Agent Run and rejected Tool Call error messages, failure notifications and the shared image Provider error presentation must use fixed local classifications, not keyword filtering or arbitrary wrapped error text. Text Provider failure codes retain their existing typed classification and fixed message. Keep original execution errors on the internal Runner return path; never change claim, finalization, usage, Tool dispatch or Provider retry authority to redact a message. Historical messages and arbitrary successful output payloads remain separate review boundaries.

@@ -1003,19 +1003,36 @@ func approximateInputBytes(instructions string, messages []provider.Message, too
 	return total
 }
 
+// safeError is an outward diagnostic boundary, not a keyword filter.
+// Wrapped storage, Tool and Provider failures may contain arbitrary secrets.
 func safeError(err error) string {
 	if err == nil {
 		return ""
 	}
-	message := err.Error()
-	lower := strings.ToLower(message)
-	for _, marker := range []string{"authorization:", "bearer ", "api key", "x-api-key"} {
-		if strings.Contains(lower, marker) {
-			return "operation failed with a redacted provider error"
-		}
+	switch {
+	case errors.Is(err, tool.ErrUnauthorized):
+		return "tool capability is not authorized for this operation"
+	case errors.Is(err, tool.ErrInvalidArgument):
+		return "invalid tool arguments"
+	case errors.Is(err, tool.ErrUnknownTool):
+		return "unknown tool"
+	case errors.Is(err, ErrTokenBudget):
+		return "agent monthly token budget reached"
+	case errors.Is(err, ErrRunLimit):
+		return "agent daily run limit reached"
+	case errors.Is(err, ErrDefaultWritingProviderRequired):
+		return "an enabled default writing Provider is required"
+	case errors.Is(err, ErrInvalid):
+		return "invalid agent configuration; check the input and configured limits"
+	case errors.Is(err, ErrNotFound):
+		return "agent resource not found"
+	case errors.Is(err, ErrConflict), errors.Is(err, ErrAlreadyRunning):
+		return "agent state conflict"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "operation timed out"
+	case errors.Is(err, context.Canceled):
+		return "operation cancelled"
+	default:
+		return "operation failed; inspect configuration and server diagnostics"
 	}
-	if len(message) > 1000 {
-		message = message[:1000]
-	}
-	return message
 }
