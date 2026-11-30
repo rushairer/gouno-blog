@@ -413,7 +413,7 @@ func (p *HTTPProvider) doWithHeaders(ctx context.Context, path string, body any,
 		if clientRequestIDSent || audit != nil {
 			return nil, &upstreamTransportError{
 				Provider: p.name, Cause: err,
-				Evidence: RequestEvidence{ClientRequestIDSent: true},
+				Evidence: RequestEvidence{ClientRequestIDSent: clientRequestIDSent},
 			}
 		}
 		return nil, err
