@@ -20,7 +20,7 @@ func NewRunRepository(db *sql.DB) *RunRepository {
 const runColumns = `r.id, r.agent_id, r.trigger_type, r.triggered_by_principal_id, r.schedule_key, r.status,
 	r.input, r.output_summary, r.provider, r.model, r.input_tokens, r.output_tokens,
 	r.error_code, r.error_message, r.started_at, r.finished_at, r.created_at, r.citations,
-		r.skill_version_id, r.workflow_version_id, r.workflow_run_id`
+		r.skill_version_id, r.workflow_version_id, r.workflow_run_id, a.step_id, a.iteration`
 
 func scanRun(scanner interface{ Scan(...any) error }) (*domain.AgentRun, error) {
 	var run domain.AgentRun
@@ -30,6 +30,7 @@ func scanRun(scanner interface{ Scan(...any) error }) (*domain.AgentRun, error) 
 		&run.Input, &run.OutputSummary, &run.Provider, &run.Model, &run.InputTokens,
 		&run.OutputTokens, &run.ErrorCode, &run.ErrorMessage, &run.StartedAt, &run.FinishedAt,
 		&run.CreatedAt, &citations, &run.SkillVersionID, &run.WorkflowVersionID, &run.WorkflowRunID,
+		&run.WorkflowStepID, &run.WorkflowIteration,
 	)
 	if err == nil {
 		err = json.Unmarshal(citations, &run.Citations)
@@ -38,16 +39,31 @@ func scanRun(scanner interface{ Scan(...any) error }) (*domain.AgentRun, error) 
 }
 
 func (r *RunRepository) CreateRun(ctx context.Context, run *domain.AgentRun) error {
-	if len(run.Input) == 0 {
-		run.Input = json.RawMessage(`{}`)
-	}
+	if len(run.Input) == 0 { run.Input = json.RawMessage(`{}`) }
+	if run.WorkflowStepID != nil || run.WorkflowIteration != nil { return r.createWorkflowModelRun(ctx, run) }
 	return r.db.QueryRowContext(ctx, `INSERT INTO ai_agent_runs
 		(agent_id, trigger_type, triggered_by_principal_id, schedule_key, status, input, provider, model, skill_version_id, workflow_version_id, workflow_run_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-		RETURNING id, created_at`,
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id, created_at`,
 		run.AgentID, run.TriggerType, run.TriggeredByPrincipalID, run.ScheduleKey, run.Status, run.Input,
 		run.Provider, run.Model, run.SkillVersionID, run.WorkflowVersionID, run.WorkflowRunID,
 	).Scan(&run.ID, &run.CreatedAt)
+}
+
+// createWorkflowModelRun commits a new Agent child and its exact coordinate atomically.
+func (r *RunRepository) createWorkflowModelRun(ctx context.Context, run *domain.AgentRun) error {
+	if run.WorkflowRunID == nil || run.WorkflowVersionID == nil || run.WorkflowStepID == nil || *run.WorkflowStepID == "" || run.WorkflowIteration == nil || *run.WorkflowIteration < -1 || run.Status != domain.AgentRunQueued {
+		return errors.New("invalid Workflow model admission identity")
+	}
+	return r.db.QueryRowContext(ctx, `WITH child AS (
+		INSERT INTO ai_agent_runs (agent_id,trigger_type,triggered_by_principal_id,schedule_key,status,input,provider,model,skill_version_id,workflow_version_id,workflow_run_id)
+		SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,w.workflow_version_id,w.id FROM ai_workflow_runs w
+		WHERE w.id=$11 AND w.workflow_version_id=$10 AND w.status='running'
+		RETURNING id,created_at,agent_id,workflow_version_id,workflow_run_id
+	), evidence AS (
+		INSERT INTO ai_workflow_model_admissions(source_agent_run_id,workflow_run_id,workflow_version_id,agent_id,step_id,iteration)
+		SELECT id,workflow_run_id,workflow_version_id,agent_id,$12,$13 FROM child RETURNING source_agent_run_id
+	) SELECT child.id,child.created_at FROM child JOIN evidence ON evidence.source_agent_run_id=child.id`,
+		run.AgentID,run.TriggerType,run.TriggeredByPrincipalID,run.ScheduleKey,run.Status,run.Input,run.Provider,run.Model,run.SkillVersionID,run.WorkflowVersionID,run.WorkflowRunID,*run.WorkflowStepID,*run.WorkflowIteration).Scan(&run.ID,&run.CreatedAt)
 }
 
 // StartRun binds the requested execution mode to the persisted parent Workflow
@@ -57,11 +73,10 @@ func (r *RunRepository) StartRun(ctx context.Context, id int64, dryRun bool) err
 	result, err := r.db.ExecContext(ctx, `UPDATE ai_agent_runs r
 		SET status='running', started_at=NOW()
 		WHERE r.id=$1 AND r.status='queued' AND (
-			(r.workflow_run_id IS NULL AND r.workflow_version_id IS NULL AND NOT $2::boolean)
+			(r.workflow_run_id IS NULL AND r.workflow_version_id IS NULL AND NOT $2::boolean AND NOT EXISTS (SELECT 1 FROM ai_workflow_model_admissions a WHERE a.source_agent_run_id=r.id))
 			OR EXISTS (
-				SELECT 1 FROM ai_workflow_runs w
-				WHERE w.id=r.workflow_run_id AND w.workflow_version_id=r.workflow_version_id
-					AND w.dry_run=$2
+				SELECT 1 FROM ai_workflow_runs w JOIN ai_workflow_model_admissions a ON a.workflow_run_id=w.id AND a.workflow_version_id=w.workflow_version_id
+				WHERE w.id=r.workflow_run_id AND w.workflow_version_id=r.workflow_version_id AND w.dry_run=$2 AND w.status='running' AND a.source_agent_run_id=r.id AND a.agent_id=r.agent_id
 			)
 		)`, id, dryRun)
 	if err != nil {
@@ -112,8 +127,10 @@ func (r *RunRepository) SaveRunCitations(ctx context.Context, id int64, citation
 	return requireRunTransition(result)
 }
 
+const runEvidenceJoin = ` LEFT JOIN ai_workflow_model_admissions a ON a.source_agent_run_id=r.id AND a.agent_id=r.agent_id AND a.workflow_run_id=r.workflow_run_id AND a.workflow_version_id=r.workflow_version_id`
+
 func (r *RunRepository) GetRun(ctx context.Context, id int64) (*domain.AgentRun, error) {
-	return scanRun(r.db.QueryRowContext(ctx, `SELECT `+runColumns+` FROM ai_agent_runs r WHERE r.id=$1`, id))
+	return scanRun(r.db.QueryRowContext(ctx, `SELECT `+runColumns+` FROM ai_agent_runs r`+runEvidenceJoin+` WHERE r.id=$1`, id))
 }
 
 func (r *RunRepository) ListRuns(ctx context.Context, agentID int64, limit, offset int) ([]*domain.AgentRun, int, error) {
@@ -131,7 +148,7 @@ func (r *RunRepository) ListRuns(ctx context.Context, agentID int64, limit, offs
 	if err := r.db.QueryRowContext(ctx, countQuery, countArgs...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT `+runColumns+` FROM ai_agent_runs r`+where+`
+	rows, err := r.db.QueryContext(ctx, `SELECT `+runColumns+` FROM ai_agent_runs r`+runEvidenceJoin+where+`
 		ORDER BY r.created_at DESC LIMIT $1 OFFSET $2`, args...)
 	if err != nil {
 		return nil, 0, err

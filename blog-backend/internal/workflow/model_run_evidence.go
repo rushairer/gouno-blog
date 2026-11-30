@@ -13,10 +13,14 @@ import (
 
 // workflowModelRunner is the narrow child-run admission and observation port.
 type workflowModelRunner interface {
-	QueueWorkflow(context.Context, int64, *int64, json.RawMessage, int64, ...int64) (*domain.AgentRun, error)
+	QueueWorkflow(context.Context, int64, *int64, json.RawMessage, int64, int64, string, int) (*domain.AgentRun, error)
 	Execute(context.Context, int64)
 	ExecutePreview(context.Context, int64)
 	GetRun(context.Context, int64) (*domain.AgentRun, error)
+}
+
+func matchesWorkflowModelCoordinate(run *domain.AgentRun, parent *workflowdomain.WorkflowRun, agentID int64, stepID string, iteration int) bool {
+	return matchesWorkflowModel(run, parent, agentID) && run.WorkflowStepID != nil && *run.WorkflowStepID == stepID && run.WorkflowIteration != nil && *run.WorkflowIteration == iteration
 }
 
 func matchesWorkflowModel(run *domain.AgentRun, parent *workflowdomain.WorkflowRun, agentID int64) bool {
@@ -34,15 +38,15 @@ func definitiveModelAdmissionRejection(err error) bool {
 		errors.Is(err, agentservice.ErrAlreadyRunning)
 }
 
-func runWorkflowModel(ctx context.Context, runner workflowModelRunner, parent *workflowdomain.WorkflowRun, agentID int64, input json.RawMessage) (*domain.AgentRun, error) {
-	queued, err := runner.QueueWorkflow(ctx, agentID, parent.TriggeredByPrincipalID, input, parent.WorkflowVersionID, parent.ID)
+func runWorkflowModel(ctx context.Context, runner workflowModelRunner, parent *workflowdomain.WorkflowRun, agentID int64, stepID string, iteration int, input json.RawMessage) (*domain.AgentRun, error) {
+	queued, err := runner.QueueWorkflow(ctx, agentID, parent.TriggeredByPrincipalID, input, parent.WorkflowVersionID, parent.ID, stepID, iteration)
 	if err != nil {
 		if definitiveModelAdmissionRejection(err) {
 			return nil, err
 		}
 		return nil, unconfirmedWorkflowEvidence(err)
 	}
-	if !matchesWorkflowModel(queued, parent, agentID) || queued.Status != domain.AgentRunQueued {
+	if !matchesWorkflowModelCoordinate(queued, parent, agentID, stepID, iteration) || queued.Status != domain.AgentRunQueued {
 		return nil, unconfirmedWorkflowEvidence(fmt.Errorf("Agent admission identity not confirmed"))
 	}
 	runID := queued.ID
@@ -55,7 +59,7 @@ func runWorkflowModel(ctx context.Context, runner workflowModelRunner, parent *w
 	if err != nil {
 		return nil, unconfirmedWorkflowEvidence(err)
 	}
-	if !matchesWorkflowModel(observed, parent, agentID) || observed.ID != runID {
+	if !matchesWorkflowModelCoordinate(observed, parent, agentID, stepID, iteration) || observed.ID != runID {
 		return nil, unconfirmedWorkflowEvidence(fmt.Errorf("Agent outcome identity not confirmed"))
 	}
 	return observed, agentRunOutcomeError(observed)
@@ -67,7 +71,7 @@ func runWorkflowModel(ctx context.Context, runner workflowModelRunner, parent *w
 // This read does not authorize any Provider replay.
 func confirmedWorkflowModelCheckpoint(ctx context.Context, reader interface {
 	GetRun(context.Context, int64) (*domain.AgentRun, error)
-}, parent *workflowdomain.WorkflowRun, agentID int64, raw json.RawMessage) (int64, error) {
+}, parent *workflowdomain.WorkflowRun, agentID int64, stepID string, iteration int, raw json.RawMessage) (int64, error) {
 	var snapshot domain.AgentRun
 	if err := json.Unmarshal(raw, &snapshot); err != nil {
 		return 0, unconfirmedWorkflowEvidence(err)
@@ -80,7 +84,7 @@ func confirmedWorkflowModelCheckpoint(ctx context.Context, reader interface {
 	if err != nil {
 		return 0, unconfirmedWorkflowEvidence(err)
 	}
-	if !matchesWorkflowModel(observed, parent, agentID) || observed.ID != snapshot.ID {
+	if !matchesWorkflowModelCoordinate(observed, parent, agentID, stepID, iteration) || observed.ID != snapshot.ID {
 		return 0, unconfirmedWorkflowEvidence(fmt.Errorf("model checkpoint child identity not confirmed"))
 	}
 	return snapshot.ID, nil

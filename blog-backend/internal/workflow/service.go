@@ -1088,7 +1088,7 @@ func (s *Service) executeSteps(ctx context.Context, run *workflowdomain.Workflow
 					return nil, awaiting, totalInput, totalOutput, unconfirmedWorkflowEvidence(decodeErr)
 				}
 				if step.Type == "model" {
-					childID, evidenceErr := confirmedWorkflowModelCheckpoint(ctx, s.runner, run, step.AgentID, previous)
+					childID, evidenceErr := confirmedWorkflowModelCheckpoint(ctx, s.runner, run, step.AgentID, step.ID, iterationValue, previous)
 					if evidenceErr != nil {
 						return nil, awaiting, totalInput, totalOutput, evidenceErr
 					}
@@ -1233,7 +1233,7 @@ func (s *Service) executeSteps(ctx context.Context, run *workflowdomain.Workflow
 					return nil, awaiting, totalInput, totalOutput, unconfirmedWorkflowEvidence(marshalErr)
 				}
 				var agentRun *domain.AgentRun
-				agentRun, err = runWorkflowModel(ctx, s.runner, run, step.AgentID, raw)
+				agentRun, err = runWorkflowModel(ctx, s.runner, run, step.AgentID, step.ID, iterationValue, raw)
 				if agentRun != nil {
 					stepOutput = agentRun
 					totalInput += agentRun.InputTokens
