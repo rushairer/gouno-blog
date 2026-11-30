@@ -108,10 +108,14 @@ func (s *ApprovalService) ListMediaCandidateEvents(ctx context.Context, id int64
 	if candidate.WorkflowRunID == nil {
 		return []*workflowdomain.WorkflowRunEvent{}, nil
 	}
-	return s.workflowEvents.ListWorkflowRunEvents(ctx, *candidate.WorkflowRunID)
+	return s.ListWorkflowRunEvents(ctx, *candidate.WorkflowRunID)
 }
 func (s *ApprovalService) ListWorkflowRunEvents(ctx context.Context, id int64) ([]*workflowdomain.WorkflowRunEvent, error) {
-	return s.workflowEvents.ListWorkflowRunEvents(ctx, id)
+	items, err := s.workflowEvents.ListWorkflowRunEvents(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return workflowdomain.WorkflowEventResponseSnapshots(items), nil
 }
 
 func (s *ApprovalService) SelectMediaCandidate(ctx context.Context, id int64, placement, anchor string) error {
