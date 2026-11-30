@@ -18,7 +18,7 @@ type modelRunEvidenceStub struct {
 	queuedCalls, live, preview, reads  int
 }
 
-func (s *modelRunEvidenceStub) QueueWorkflow(context.Context, int64, *int64, json.RawMessage, int64, ...int64) (*domain.AgentRun, error) {
+func (s *modelRunEvidenceStub) QueueWorkflow(context.Context, int64, *int64, json.RawMessage, int64, int64, string, int) (*domain.AgentRun, error) {
 	s.queuedCalls++
 	return s.queued, s.queueErr
 }
@@ -34,8 +34,9 @@ func (s *modelRunEvidenceStub) GetRun(context.Context, int64) (*domain.AgentRun,
 
 func TestWorkflowModelRequiresConfirmedAdmissionAndOutcome(t *testing.T) {
 	parent := &workflowdomain.WorkflowRun{ID: 15, WorkflowVersionID: 21}
+	stepID, iteration := "model", 2
 	makeRun := func(status domain.AgentRunStatus) *domain.AgentRun {
-		return &domain.AgentRun{ID: 73, AgentID: 9, Status: status, WorkflowRunID: &parent.ID, WorkflowVersionID: &parent.WorkflowVersionID, InputTokens: 3, OutputTokens: 5}
+		return &domain.AgentRun{ID: 73, AgentID: 9, Status: status, WorkflowRunID: &parent.ID, WorkflowVersionID: &parent.WorkflowVersionID, WorkflowStepID: &stepID, WorkflowIteration: &iteration, InputTokens: 3, OutputTokens: 5}
 	}
 	wrongID := makeRun(domain.AgentRunSucceeded)
 	wrongID.ID++
@@ -71,7 +72,7 @@ func TestWorkflowModelRequiresConfirmedAdmissionAndOutcome(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stub := tc.stub
 			parent.DryRun = tc.dryRun
-			result, err := runWorkflowModel(context.Background(), &stub, parent, 9, json.RawMessage("{}"))
+			result, err := runWorkflowModel(context.Background(), &stub, parent, 9, stepID, iteration, json.RawMessage("{}"))
 			if errors.Is(err, errWorkflowEvidenceUnconfirmed) != tc.wantEvidence || (err == nil) != tc.wantSuccess {
 				t.Fatalf("result=%v error=%v", result, err)
 			}
@@ -104,6 +105,8 @@ func TestConfirmedWorkflowModelCheckpointUsesExactChildIdentity(t *testing.T) {
 		ID: childID, AgentID: agentID, Status: domain.AgentRunAwaitingApproval,
 		WorkflowRunID: &parent.ID, WorkflowVersionID: &parent.WorkflowVersionID,
 	}
+	stepID, iteration := "model", 2
+	snapshot.WorkflowStepID, snapshot.WorkflowIteration = &stepID, &iteration
 	observed := snapshot
 	observed.Status = domain.AgentRunSucceeded
 	foreign := observed
@@ -142,7 +145,7 @@ func TestConfirmedWorkflowModelCheckpointUsesExactChildIdentity(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stub := &modelRunEvidenceStub{observed: tc.observed, readErr: tc.readErr}
-			got, err := confirmedWorkflowModelCheckpoint(context.Background(), stub, parent, agentID, tc.raw)
+			got, err := confirmedWorkflowModelCheckpoint(context.Background(), stub, parent, agentID, stepID, iteration, tc.raw)
 			if tc.wantOK {
 				if err != nil || got != childID {
 					t.Fatalf("child ID=%d error=%v", got, err)
