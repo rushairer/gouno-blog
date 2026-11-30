@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Redact nested Agent failure codes and messages when serializing new failed Workflow model checkpoints; preserve child identity, status, usage and successful output contracts without rewriting source or historical records.
+
 - Redact Agent Run, rejected Tool Call and failure-notification diagnostics using fixed local classifications, including typed text Provider messages; the shared image error presentation no longer forwards arbitrary cause text.
 
 - Redact arbitrary Workflow execution failure causes before storing Run/Step/event/iteration diagnostics or sending failure notifications; retain locally classified Agent and empty-resource diagnostics.

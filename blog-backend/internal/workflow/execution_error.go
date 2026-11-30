@@ -29,6 +29,28 @@ func agentRunExecutionError(run *domain.AgentRun) error {
 	return agentExecutionDiagnostic(fmt.Sprintf("Agent run %d %s: %s", run.ID, status, message))
 }
 
+// failedModelCheckpointOutput preserves the child snapshot's identity and usage
+// without copying legacy or mixed-version failure diagnostics into a new
+// Workflow checkpoint. Never mutate the observed Agent Run or its source row.
+func failedModelCheckpointOutput(run *domain.AgentRun) *domain.AgentRun {
+	if run == nil || (run.Status != domain.AgentRunFailed && run.Status != domain.AgentRunCancelled) {
+		return run
+	}
+	snapshot := *run
+	code := "agent_run_failed"
+	if run.Status == domain.AgentRunCancelled {
+		code = "cancelled"
+	}
+	message := "Inspect this Agent run's error details for the underlying cause."
+	if run.ErrorCode != nil {
+		if summary := provider.TextFailureMessage(*run.ErrorCode); summary != "" {
+			code, message = *run.ErrorCode, summary
+		}
+	}
+	snapshot.ErrorCode, snapshot.ErrorMessage = &code, &message
+	return &snapshot
+}
+
 // A returned worker is not evidence of a completed Agent run. In particular,
 // a lost claim/finalization acknowledgement may leave a nonterminal row.
 func agentRunOutcomeError(run *domain.AgentRun) error {
