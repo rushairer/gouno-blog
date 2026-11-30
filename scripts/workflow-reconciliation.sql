@@ -18,6 +18,22 @@ SELECT c.id, c.workflow_id, c.workflow_version_id, c.started_at, c.created_at,
        (SELECT COUNT(*) FROM workflow_interaction_tasks t WHERE t.workflow_run_id = c.id
           AND t.status = 'pending') AS pending_interaction_count,
        (SELECT COUNT(*) FROM ai_workflow_retry_admissions a WHERE a.source_run_id = c.retry_of_run_id
-          AND a.retry_run_id = c.id) AS owned_retry_indices
+          AND a.retry_run_id = c.id) AS owned_retry_indices,
+       (SELECT COUNT(*) FROM ai_workflow_model_admissions a WHERE a.workflow_run_id = c.id) AS retained_model_admissions,
+       (SELECT COUNT(*) FROM ai_workflow_model_admissions a WHERE a.workflow_run_id = c.id
+          AND NOT EXISTS (SELECT 1 FROM ai_agent_runs r WHERE r.id = a.source_agent_run_id
+             AND r.agent_id = a.agent_id AND r.workflow_run_id = c.id
+             AND r.workflow_version_id = a.workflow_version_id AND a.workflow_version_id = c.workflow_version_id)) AS admissions_without_matching_child,
+       (SELECT COUNT(*) FROM ai_agent_runs r WHERE r.workflow_run_id = c.id
+          AND NOT EXISTS (SELECT 1 FROM ai_workflow_model_admissions a WHERE a.source_agent_run_id = r.id
+             AND a.agent_id = r.agent_id AND a.workflow_run_id = c.id
+             AND a.workflow_version_id = r.workflow_version_id AND a.workflow_version_id = c.workflow_version_id)) AS children_without_matching_admission,
+       (SELECT COUNT(*) FROM ai_workflow_model_admissions a
+          JOIN ai_text_dispatch_audits d ON d.source_run_id = a.source_agent_run_id AND d.agent_id = a.agent_id
+          WHERE a.workflow_run_id = c.id AND a.workflow_version_id = c.workflow_version_id) AS correlated_text_dispatches,
+       (SELECT COUNT(*) FROM ai_workflow_model_admissions a
+          JOIN ai_text_dispatch_audits d ON d.source_run_id = a.source_agent_run_id AND d.agent_id = a.agent_id
+          WHERE a.workflow_run_id = c.id AND a.workflow_version_id = c.workflow_version_id
+            AND (d.status IN ('started','transport_unknown') OR (d.status = 'response_received' AND d.decode_status IS NULL))) AS unresolved_text_observations
 FROM candidates c
 ORDER BY COALESCE(c.started_at, c.created_at), c.id;
