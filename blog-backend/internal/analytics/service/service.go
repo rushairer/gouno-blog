@@ -6,6 +6,7 @@ import (
 
 	analyticsdomain "github.com/rushairer/blog-backend/internal/analytics/domain"
 	analyticsrepository "github.com/rushairer/blog-backend/internal/analytics/repository"
+	notificationdomain "github.com/rushairer/blog-backend/internal/notification/domain"
 )
 
 var ErrInvalidPostID = errors.New("invalid post id")
@@ -33,5 +34,28 @@ func (s *analyticsService) RecordView(ctx context.Context, postID int64, actorKe
 }
 
 func (s *analyticsService) AnalyticsSummary(ctx context.Context) (*analyticsdomain.AnalyticsSummary, error) {
-	return s.repo.AnalyticsSummary(ctx)
+	summary, err := s.repo.AnalyticsSummary(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if summary == nil {
+		return nil, nil
+	}
+	var snapshot *analyticsdomain.AnalyticsSummary
+	for i, alert := range summary.AIAlerts {
+		body := notificationdomain.FailureResponseBody(alert.Type, alert.Body)
+		if body == alert.Body {
+			continue
+		}
+		if snapshot == nil {
+			copySummary := *summary
+			copySummary.AIAlerts = append([]analyticsdomain.SystemAlert(nil), summary.AIAlerts...)
+			snapshot = &copySummary
+		}
+		snapshot.AIAlerts[i].Body = body
+	}
+	if snapshot != nil {
+		return snapshot, nil
+	}
+	return summary, nil
 }
