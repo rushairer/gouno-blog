@@ -86,18 +86,14 @@ func (r *Runner) ListToolCalls(ctx context.Context, runID int64) ([]*domain.Agen
 }
 
 func (r *Runner) Queue(ctx context.Context, agentID int64, trigger domain.AgentTriggerType, triggeredByPrincipalID *int64, input json.RawMessage, scheduleKey *string) (*domain.AgentRun, error) {
-	return r.queue(ctx, agentID, trigger, triggeredByPrincipalID, input, scheduleKey, nil, nil)
+	return r.queue(ctx, agentID, trigger, triggeredByPrincipalID, input, scheduleKey, nil, nil, nil, nil)
 }
 
-func (r *Runner) QueueWorkflow(ctx context.Context, agentID int64, triggeredByPrincipalID *int64, input json.RawMessage, workflowVersionID int64, workflowRunIDs ...int64) (*domain.AgentRun, error) {
-	var workflowRunID *int64
-	if len(workflowRunIDs) > 0 {
-		workflowRunID = &workflowRunIDs[0]
-	}
-	return r.queue(ctx, agentID, domain.AgentTriggerManual, triggeredByPrincipalID, input, nil, &workflowVersionID, workflowRunID)
+func (r *Runner) QueueWorkflow(ctx context.Context, agentID int64, triggeredByPrincipalID *int64, input json.RawMessage, workflowVersionID, workflowRunID int64, stepID string, iteration int) (*domain.AgentRun, error) {
+	if workflowVersionID <= 0 || workflowRunID <= 0 || stepID == "" || iteration < -1 { return nil, errors.New("invalid Workflow model coordinate") }
+	return r.queue(ctx, agentID, domain.AgentTriggerManual, triggeredByPrincipalID, input, nil, &workflowVersionID, &workflowRunID, &stepID, &iteration)
 }
-
-func (r *Runner) queue(ctx context.Context, agentID int64, trigger domain.AgentTriggerType, triggeredByPrincipalID *int64, input json.RawMessage, scheduleKey *string, workflowVersionID, workflowRunID *int64) (*domain.AgentRun, error) {
+func (r *Runner) queue(ctx context.Context, agentID int64, trigger domain.AgentTriggerType, triggeredByPrincipalID *int64, input json.RawMessage, scheduleKey *string, workflowVersionID, workflowRunID *int64, workflowStepID *string, workflowIteration *int) (*domain.AgentRun, error) {
 	value, err := r.management.GetAgent(ctx, agentID)
 	if err != nil {
 		return nil, err
@@ -143,6 +139,8 @@ func (r *Runner) queue(ctx context.Context, agentID int64, trigger domain.AgentT
 		SkillVersionID:    value.SkillVersionID,
 		WorkflowVersionID: workflowVersionID,
 		WorkflowRunID:     workflowRunID,
+		WorkflowStepID: workflowStepID,
+		WorkflowIteration: workflowIteration,
 	}
 	if err := r.runs.CreateRun(ctx, run); err != nil {
 		if dberror.IsConstraintError(err) {
