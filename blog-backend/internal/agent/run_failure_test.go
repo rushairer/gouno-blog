@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -21,7 +22,7 @@ func TestRunFailureDetailsRetainsTypedFinalProviderFailure(t *testing.T) {
 		if calls == 1 {
 			_, _ = io.WriteString(w, `{"error":{"message":"Stream must be set to true"}}`)
 		} else {
-			_, _ = io.WriteString(w, `{"error":{"message":"Invalid tool name","param":"tools[0].name"}}`)
+			_, _ = io.WriteString(w, `{"error":{"message":"Invalid tool name /srv/private/provider-fixture","param":"tools[0].name"}}`)
 		}
 	}))
 	defer server.Close()
@@ -34,7 +35,7 @@ func TestRunFailureDetailsRetainsTypedFinalProviderFailure(t *testing.T) {
 		t.Fatal("expected final Provider rejection")
 	}
 	code, message := runFailureDetails(err)
-	if code != "provider_tool_name_invalid" || !strings.Contains(message, "Invalid tool name") || strings.Contains(message, "Stream must be set to true") {
+	if code != "provider_tool_name_invalid" || message != provider.TextFailureMessage(code) || strings.Contains(message, "provider-fixture") || strings.Contains(message, "Stream must be set to true") {
 		t.Fatalf("incorrect stored diagnostic: %q / %q", code, message)
 	}
 	if attempts != 1 || calls != 2 {
@@ -46,5 +47,25 @@ func TestRunFailureDetailsKeepsNonProviderErrorsRedacted(t *testing.T) {
 	code, message := runFailureDetails(errors.New("authorization: bearer secret"))
 	if code != "agent_run_failed" || strings.Contains(message, "secret") {
 		t.Fatalf("unsafe fallback: %q / %q", code, message)
+	}
+}
+
+func TestAgentFailureDiagnosticUsesFixedClassification(t *testing.T) {
+	const secret = "/srv/private/db.conf postgres://fixture:password@internal"
+	raw := errors.New(secret)
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{raw, "operation failed; inspect configuration and server diagnostics"},
+		{fmt.Errorf("%w: %v", ErrInvalid, raw), "invalid agent configuration; check the input and configured limits"},
+		{fmt.Errorf("%w: %v", context.DeadlineExceeded, raw), "operation timed out"},
+		{errors.Join(context.Canceled, raw), "operation cancelled"},
+		{errors.New("Provider rejected authentication: " + secret), "operation failed; inspect configuration and server diagnostics"},
+	} {
+		code, message := runFailureDetails(tc.err)
+		if code != "agent_run_failed" || message != tc.want || safeError(tc.err) != tc.want {
+			t.Fatalf("unexpected diagnostic: %q / %q", code, message)
+		}
 	}
 }
