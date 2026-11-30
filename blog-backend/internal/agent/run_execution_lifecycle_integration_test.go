@@ -399,3 +399,79 @@ func TestAgentExecutionClaimMatchesPersistedWorkflowMode(t *testing.T) {
 		})
 	}
 }
+
+
+// Workflow model admission evidence is retained independently from child Run
+// deletion. A duplicate or unconfirmed coordinate can never claim as standalone.
+func TestWorkflowModelAdmissionRetainsExactCoordinate(t *testing.T) {
+	db, agentID, skillVersionID := newExecutionFixture(t)
+	ctx := context.Background()
+	repo := agentrepository.NewRunRepository(db)
+	var parentID, versionID int64
+	if err := db.QueryRow(`INSERT INTO ai_workflow_runs(workflow_id,workflow_version_id,dry_run,status)
+		SELECT workflow_id,id,false,'running' FROM ai_workflow_versions ORDER BY id LIMIT 1
+		RETURNING id,workflow_version_id`).Scan(&parentID, &versionID); err != nil {
+		t.Fatal(err)
+	}
+	var childIDs []int64
+	t.Cleanup(func() {
+		for _, id := range childIDs {
+			if _, err := db.Exec(`DELETE FROM ai_agent_runs WHERE id=$1`, id); err != nil {
+				t.Errorf("cleanup child %d: %v", id, err)
+			}
+		}
+		if _, err := db.Exec(`DELETE FROM ai_workflow_runs WHERE id=$1`, parentID); err != nil {
+			t.Errorf("cleanup parent: %v", err)
+		}
+	})
+	makeRun := func(stepID string, iteration int) *domain.AgentRun {
+		return &domain.AgentRun{
+			AgentID: agentID, TriggerType: domain.AgentTriggerManual, Status: domain.AgentRunQueued,
+			Provider: "openai", Model: "test", SkillVersionID: &skillVersionID,
+			WorkflowRunID: &parentID, WorkflowVersionID: &versionID,
+			WorkflowStepID: &stepID, WorkflowIteration: &iteration,
+		}
+	}
+	first := makeRun("model", 0)
+	if err := repo.CreateRun(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	childIDs = append(childIDs, first.ID)
+	observed, err := repo.GetRun(ctx, first.ID)
+	if err != nil || observed.WorkflowStepID == nil || *observed.WorkflowStepID != "model" ||
+		observed.WorkflowIteration == nil || *observed.WorkflowIteration != 0 {
+		t.Fatalf("coordinate not observed: run=%#v err=%v", observed, err)
+	}
+	assertDuplicate := func() {
+		t.Helper()
+		duplicate := makeRun("model", 0)
+		if err := repo.CreateRun(ctx, duplicate); err == nil || duplicate.ID != 0 {
+			t.Fatalf("duplicate coordinate admitted: id=%d err=%v", duplicate.ID, err)
+		}
+	}
+	assertDuplicate()
+	if _, err := db.Exec(`DELETE FROM ai_agent_runs WHERE id=$1`, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertDuplicate()
+
+	second := makeRun("model", 1)
+	if err := repo.CreateRun(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	childIDs = append(childIDs, second.ID)
+	if _, err := db.Exec(`UPDATE ai_agent_runs SET workflow_run_id=NULL,workflow_version_id=NULL WHERE id=$1`, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.StartRun(ctx, second.ID, false); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("bound child became standalone: %v", err)
+	}
+
+	third := makeRun("model", 2)
+	if _, err := db.Exec(`UPDATE ai_workflow_runs SET status='cancelled' WHERE id=$1`, parentID); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CreateRun(ctx, third); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("inactive parent admitted child: %v", err)
+	}
+}
