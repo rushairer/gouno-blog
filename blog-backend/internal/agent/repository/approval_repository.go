@@ -109,8 +109,21 @@ func (r *ApprovalRepository) ClaimApproval(ctx context.Context, id int64, review
 	if err != nil {
 		return err
 	}
-	if affected, _ := result.RowsAffected(); affected == 0 {
+	return requireApprovalTransition(result)
+}
+
+// requireApprovalTransition requires positive acknowledgement of exactly one
+// approval row. Unknown acknowledgements must never authorize execution.
+func requireApprovalTransition(result sql.Result) error {
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
 		return sql.ErrNoRows
+	}
+	if affected != 1 {
+		return fmt.Errorf("unexpected approval transition row count: %d", affected)
 	}
 	return nil
 }
@@ -140,10 +153,7 @@ func completeApprovalOn(ctx context.Context, writer approvalStatusWriter, id int
 	if err != nil {
 		return err
 	}
-	if affected, _ := result.RowsAffected(); affected == 0 {
-		return sql.ErrNoRows
-	}
-	return nil
+	return requireApprovalTransition(result)
 }
 
 func (r *ApprovalRepository) CompleteApproval(ctx context.Context, id int64, status domain.ApprovalStatus, note string) error {
@@ -167,10 +177,7 @@ func setApprovalTargetOn(ctx context.Context, writer approvalStatusWriter, id, t
 	if err != nil {
 		return err
 	}
-	if affected, _ := result.RowsAffected(); affected == 0 {
-		return sql.ErrNoRows
-	}
-	return nil
+	return requireApprovalTransition(result)
 }
 
 func (r *ApprovalRepository) SetApprovalTarget(ctx context.Context, id, targetID int64) error {
@@ -194,10 +201,7 @@ func (r *ApprovalRepository) RejectApproval(ctx context.Context, id int64, revie
 	if err != nil {
 		return err
 	}
-	if affected, _ := result.RowsAffected(); affected == 0 {
-		return sql.ErrNoRows
-	}
-	return nil
+	return requireApprovalTransition(result)
 }
 
 func (r *ApprovalRepository) ListExecutedTargets(ctx context.Context, runID int64) ([]*domain.AgentApproval, error) {

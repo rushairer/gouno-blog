@@ -17,6 +17,8 @@ type faultApprovalStore struct {
 	mu             sync.Mutex
 	approval       domain.AgentApproval
 	completionErr  error
+	claimErr       error
+	rejectErr      error
 	completions    int
 }
 
@@ -37,7 +39,7 @@ func (s *faultApprovalStore) ClaimApproval(_ context.Context, id, _ int64, _ str
 		return sql.ErrNoRows
 	}
 	s.approval.Status = domain.ApprovalApproved
-	return nil
+	return s.claimErr
 }
 
 func (s *faultApprovalStore) CompleteApproval(_ context.Context, id int64, status domain.ApprovalStatus, _ string) error {
@@ -163,5 +165,35 @@ func TestExpiredApprovalDoesNotOverwriteConcurrentClaim(t *testing.T) {
 	}
 	if effects.count() != 0 {
 		t.Fatalf("expired approval executed %d effects", effects.count())
+	}
+}
+
+func (s *faultApprovalStore) RejectApproval(context.Context, int64, int64, string) error {
+	return s.rejectErr
+}
+
+func TestApprovalClaimAcknowledgementLossStopsBeforeEffect(t *testing.T) {
+	svc, store, effects := newFaultApprovalService()
+	store.claimErr = errors.New("claim committed; acknowledgement lost")
+	if err := svc.Approve(context.Background(), 17, 4, "review"); !errors.Is(err, store.claimErr) {
+		t.Fatalf("claim error = %v, want original failure", err)
+	}
+	if store.status() != domain.ApprovalApproved || effects.count() != 0 || store.completions != 0 {
+		t.Fatalf("unconfirmed claim authorized execution: status=%s effects=%d completions=%d", store.status(), effects.count(), store.completions)
+	}
+	if err := svc.Approve(context.Background(), 17, 4, "retry"); !errors.Is(err, ErrApprovalConflict) {
+		t.Fatalf("retry error = %v, want conflict", err)
+	}
+}
+
+func TestApprovalRejectDistinguishesStorageFailure(t *testing.T) {
+	svc, store, _ := newFaultApprovalService()
+	store.rejectErr = sql.ErrNoRows
+	if err := svc.Reject(context.Background(), 17, 4, "review"); !errors.Is(err, ErrApprovalConflict) {
+		t.Fatalf("reject error = %v, want conflict", err)
+	}
+	store.rejectErr = errors.New("storage acknowledgement lost")
+	if err := svc.Reject(context.Background(), 17, 4, "review"); !errors.Is(err, store.rejectErr) || errors.Is(err, ErrApprovalConflict) {
+		t.Fatalf("reject error = %v, want original storage failure", err)
 	}
 }

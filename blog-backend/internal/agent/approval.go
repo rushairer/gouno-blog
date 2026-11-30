@@ -579,7 +579,10 @@ func (s *ApprovalService) SetMediaGenerationInstruction(ctx context.Context, id 
 
 func (s *ApprovalService) Reject(ctx context.Context, id int64, reviewerPrincipalID int64, note string) error {
 	if err := s.approvals.RejectApproval(ctx, id, reviewerPrincipalID, strings.TrimSpace(note)); err != nil {
-		return ErrApprovalConflict
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrApprovalConflict
+		}
+		return err
 	}
 	return nil
 }
