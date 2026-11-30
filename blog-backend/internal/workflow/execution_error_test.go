@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -115,5 +116,43 @@ func TestAgentRunOutcomeRequiresConfirmedCompletion(t *testing.T) {
 		if errors.Is(err, errWorkflowEvidenceUnconfirmed) != wantUnconfirmed {
 			t.Fatalf("status %s: unexpected evidence classification: %v", status, err)
 		}
+	}
+}
+
+// A database/provider error may be wrapped in a domain sentinel. Neither its
+// raw text nor a spoofed Agent diagnostic is suitable for persisted messages.
+func TestWorkflowFailureDiagnosticRedactsUntrustedCauses(t *testing.T) {
+	const marker = "private database path /srv/private.sql bearer fixture-secret"
+	raw := errors.New(marker)
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"storage", raw, "workflow execution failed; inspect server diagnostics"},
+		{"wrapped invalid", fmt.Errorf("%w: %v", ErrInvalid, raw), "invalid workflow: check the run input and step configuration"},
+		{"spoofed agent", fmt.Errorf("Agent run 73 failed: %w", raw), "workflow execution failed; inspect server diagnostics"},
+		{"timeout", fmt.Errorf("%w: %v", context.DeadlineExceeded, raw), "workflow operation timed out"},
+		{"empty query", errEmptyResourceQuery, "invalid workflow: resource query returned no matching resources"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := safeError(tc.err); got != tc.want || strings.Contains(got, marker) {
+				t.Fatalf("unsafe diagnostic: %q", got)
+			}
+			store := &failureStepStore{}
+			service := &Service{execution: &ExecutionCoordinator{store: store}}
+			if err := service.recordStep(context.Background(), 58, workflowdomain.WorkflowStep{ID: "query", Type: "resource_query"}, nil, nil, nil, time.Now(), tc.err); err != nil {
+				t.Fatal(err)
+			}
+			if store.step == nil || store.step.ErrorMessage == nil || *store.step.ErrorMessage != tc.want {
+				t.Fatalf("unexpected persisted step diagnostic: %#v", store.step)
+			}
+			if err := service.finishExecution(context.Background(), 58, workflowExecutionOutcome{}, tc.err); !errors.Is(err, tc.err) {
+				t.Fatalf("original execution error was lost: %v", err)
+			}
+			if store.runMessage != tc.want {
+				t.Fatalf("unsafe persisted run diagnostic: %q", store.runMessage)
+			}
+		})
 	}
 }
