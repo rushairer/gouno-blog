@@ -26,6 +26,10 @@ The repository-root `AGENTS.md` remains authoritative. These additional rules ap
 - Select text or image modality from the same persisted profile snapshot used to construct the client before dispatch: explicit Gemini Predict / Imagen model families and recognized OpenAI image model families select image; otherwise an image-only default role selects image, and text/both/unassigned defaults select text. The existing adapter protocol configuration still determines the endpoint; this does not add native image endpoints or infer support for arbitrary model names.
 - Never invoke image generation because a text connection check failed, or vice versa. Preserve the actual selected operation's error, existing narrow text protocol negotiation, and image no-replay. A connection check may incur Provider charges and is not a governed Agent or Media Candidate audit.
 
+## Approval transition acknowledgement
+
+- Claim, reject, complete and target-link approval transitions require acknowledgement of exactly one affected row. A missing row is a conflict; an unknown count or storage error is not a conflict and must stop execution. A committed claim with lost acknowledgement must not authorize business effects or a second completion write. Preserve the existing atomic business-effect and approval completion contracts.
+
 ## Model execution authority
 
 - Only a Tool actually offered in the current model request may be invoked. Check the entire returned batch before any Tool dispatch, even if its names appear in a locked Skill. The last synthesis turn offers no Tools and rejects unsolicited calls. Model usage is recorded before this check; a rejected response must fail the run.
