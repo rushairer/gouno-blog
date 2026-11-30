@@ -1606,7 +1606,11 @@ func safeError(err error) string {
 }
 
 func (s *Service) ListRuns(ctx context.Context, workflowID int64) ([]*workflowdomain.WorkflowRun, error) {
-	return s.runReads.ListRuns(ctx, workflowID)
+	items, err := s.runReads.ListRuns(ctx, workflowID)
+	if err != nil {
+		return nil, err
+	}
+	return workflowRunResponseSnapshots(items), nil
 }
 
 func (s *Service) RunSteps(ctx context.Context, runID int64) ([]*workflowdomain.WorkflowStepRun, error) {
@@ -1617,7 +1621,7 @@ func (s *Service) RunSteps(ctx context.Context, runID int64) ([]*workflowdomain.
 	if !exists {
 		return nil, ErrNotFound
 	}
-	return items, nil
+	return workflowStepResponseSnapshots(items), nil
 }
 
 func (s *Service) Metrics(ctx context.Context) (map[string]any, error) {

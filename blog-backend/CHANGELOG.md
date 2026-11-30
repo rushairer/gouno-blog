@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Redact historical Workflow Run and Step diagnostics on admin reads, including model checkpoint root error fields and failed ForEach item wrappers, without modifying source evidence or unrelated business payloads.
+
 - Redact historical Agent Run and Tool Call diagnostic fields at the Run list/detail HTTP boundary without changing stored evidence or internal execution reads.
 
 - Redact nested Agent failure codes and messages when serializing new failed Workflow model checkpoints; preserve child identity, status, usage and successful output contracts without rewriting source or historical records.
