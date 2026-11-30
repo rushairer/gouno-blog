@@ -83,3 +83,5 @@ Operational interpretation and remaining limitations: `../../../docs/quality/med
 ## Outward failure diagnostics
 
 - Agent Run and rejected Tool Call error messages, failure notifications and the shared image Provider error presentation must use fixed local classifications, not keyword filtering or arbitrary wrapped error text. Text Provider failure codes retain their existing typed classification and fixed message. Keep original execution errors on the internal Runner return path; never change claim, finalization, usage, Tool dispatch or Provider retry authority to redact a message. Historical messages and arbitrary successful output payloads remain separate review boundaries.
+
+- Agent Run list/detail HTTP responses and nested Tool Call diagnostics must also project historical or mixed-version failure fields into fixed local messages and known Provider codes. Keep exact known local messages only, never arbitrary suffixes or unknown codes; preserve stored evidence, internal Runner reads, identity, usage and business payloads. This is a read boundary, not a migration or replay authorization.
