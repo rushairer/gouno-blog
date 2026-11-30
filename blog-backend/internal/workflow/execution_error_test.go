@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -154,5 +155,75 @@ func TestWorkflowFailureDiagnosticRedactsUntrustedCauses(t *testing.T) {
 				t.Fatalf("unsafe persisted run diagnostic: %q", store.runMessage)
 			}
 		})
+	}
+}
+
+// A redacted Step error alone is insufficient: its JSON output also contains
+// the observed child Run, which can originate from an older worker.
+func TestFailedModelCheckpointRedactsNestedAgentDiagnostics(t *testing.T) {
+	const marker = "private-provider-fixture"
+	raw := marker + ": raw storage or upstream response"
+	known := "provider_timeout"
+	for _, tc := range []struct {
+		name   string
+		status domain.AgentRunStatus
+		code   *string
+		want   string
+	}{
+		{"typed provider", domain.AgentRunFailed, &known, known},
+		{"untrusted code", domain.AgentRunFailed, &raw, "agent_run_failed"},
+		{"legacy missing code", domain.AgentRunFailed, nil, "agent_run_failed"},
+		{"cancelled", domain.AgentRunCancelled, &raw, "cancelled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parentID, versionID := int64(58), int64(21)
+			child := &domain.AgentRun{
+				ID: 9007199254740993, AgentID: 9, Status: tc.status,
+				WorkflowRunID: &parentID, WorkflowVersionID: &versionID,
+				InputTokens: 7, OutputTokens: 11, ErrorCode: tc.code, ErrorMessage: &raw,
+			}
+			store := &failureStepStore{}
+			service := &Service{execution: &ExecutionCoordinator{store: store}}
+			executionErr := agentRunExecutionError(child)
+			if err := service.recordStep(context.Background(), parentID, workflowdomain.WorkflowStep{ID: "model", Type: "model"}, nil, nil, child, time.Now(), executionErr); err != nil {
+				t.Fatal(err)
+			}
+			if store.step == nil || store.step.Status != "failed" || store.step.ErrorMessage == nil || *store.step.ErrorMessage != safeError(executionErr) {
+				t.Fatalf("failed checkpoint evidence changed: %#v", store.step)
+			}
+			if strings.Contains(string(store.step.Output), marker) {
+				t.Fatalf("raw nested diagnostic persisted: %s", store.step.Output)
+			}
+			var snapshot domain.AgentRun
+			if err := json.Unmarshal(store.step.Output, &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if snapshot.ID != child.ID || snapshot.AgentID != child.AgentID || snapshot.Status != child.Status ||
+				snapshot.WorkflowRunID == nil || *snapshot.WorkflowRunID != parentID ||
+				snapshot.WorkflowVersionID == nil || *snapshot.WorkflowVersionID != versionID ||
+				snapshot.InputTokens != 7 || snapshot.OutputTokens != 11 ||
+				snapshot.ErrorCode == nil || *snapshot.ErrorCode != tc.want || snapshot.ErrorMessage == nil || *snapshot.ErrorMessage == "" {
+				t.Fatalf("incorrect checkpoint snapshot: %#v", snapshot)
+			}
+			if child.ErrorCode != tc.code || child.ErrorMessage != &raw {
+				t.Fatal("source Agent evidence was mutated")
+			}
+		})
+	}
+}
+
+func TestSuccessfulModelCheckpointPreservesOutput(t *testing.T) {
+	child := &domain.AgentRun{ID: 73, Status: domain.AgentRunSucceeded, OutputSummary: "generated content", InputTokens: 7}
+	want, err := json.Marshal(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &failureStepStore{}
+	service := &Service{execution: &ExecutionCoordinator{store: store}}
+	if err := service.recordStep(context.Background(), 58, workflowdomain.WorkflowStep{ID: "model", Type: "model"}, nil, nil, child, time.Now(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if store.step == nil || store.step.Status != "succeeded" || string(store.step.Output) != string(want) {
+		t.Fatalf("successful checkpoint contract changed: %#v", store.step)
 	}
 }
