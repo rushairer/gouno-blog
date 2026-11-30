@@ -1543,6 +1543,13 @@ func (s *Service) recordStep(ctx context.Context, runID int64, step workflowdoma
 	if err != nil {
 		return unconfirmedWorkflowEvidence(err)
 	}
+	// Failed model checkpoints also serialize the child Run as JSON. Protect
+	// those nested diagnostic fields independently of the Step error message.
+	if step.Type == "model" && stepErr != nil {
+		if child, ok := output.(*domain.AgentRun); ok {
+			output = failedModelCheckpointOutput(child)
+		}
+	}
 	rawOutput, err := json.Marshal(output)
 	if err != nil {
 		return unconfirmedWorkflowEvidence(err)
