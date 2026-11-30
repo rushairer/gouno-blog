@@ -208,3 +208,37 @@ func TestTextDispatchDecodeAcknowledgementFailureWithholdsModelOutput(t *testing
 		t.Fatalf("unacknowledged decode exposed or replayed: calls=%d result=%#v audit=%#v err=%v", calls.Load(), result, audit, err)
 	}
 }
+
+func TestAuditedTextTransportFailureDoesNotInventClientRequestID(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("X-Client-Request-Id") != "" {
+			t.Error("unexpected client correlation header")
+		}
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = conn.Close()
+	}))
+	defer server.Close()
+
+	client, err := NewHTTPProviderWithConfig("openai", server.URL, "fixture-key", "model", "responses", "never", []string{"127.0.0.1"}, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit := &recordingTextDispatchAudit{}
+	_, err = client.Generate(context.Background(), Request{DispatchAudit: audit})
+	var transportErr *upstreamTransportError
+	if !errors.As(err, &transportErr) || calls.Load() != 1 ||
+		len(audit.starts) != 1 || len(audit.outcomes) != 1 ||
+		audit.outcomes[0].Status != "transport_unknown" ||
+		len(audit.completions) != 0 || RetryableTextRejection(err) {
+		t.Fatalf("unexpected transport outcome: calls=%d audit=%#v err=%v", calls.Load(), audit, err)
+	}
+	if evidence := RequestEvidenceFromError(err); evidence != (RequestEvidence{}) {
+		t.Fatalf("invented correlation evidence: %#v", evidence)
+	}
+}
