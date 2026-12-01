@@ -310,11 +310,18 @@ func (ctrl *Controller) Invoke(c *gin.Context) {
 		writeError(c, externalservice.ErrUnauthorized)
 		return
 	}
-	var req struct {
+	var req *struct {
 		Arguments json.RawMessage `json:"arguments"`
 	}
 	if err := bindJSON(c, &req); err != nil {
 		writeRequestBindingError(c, err)
+		return
+	}
+	// A JSON null decodes successfully into a nil pointer. The external
+	// contract requires an object, and explicitly supplied arguments must
+	// also be an object. Only omitted arguments retain the service default.
+	if req == nil || (len(req.Arguments) != 0 && !strings.HasPrefix(strings.TrimSpace(string(req.Arguments)), "{")) {
+		writeError(c, externalservice.ErrInvalid)
 		return
 	}
 	requestID, _ := c.Get("request_id")
