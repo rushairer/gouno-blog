@@ -1433,7 +1433,7 @@ paths:
     get:
       operationId: listExternalCapabilities
       summary: List capabilities authorized for this external API client
-      description: Server-to-server only. Browser requests carrying Origin are rejected.
+      description: Server-to-server only. Browser requests carrying Origin are rejected. Bearer authentication attempts share a 6000-per-minute ceiling per source IP across both external operations, in addition to failure and client quotas.
       security:
         - ExternalAPIKey: []
       responses:
@@ -1451,7 +1451,7 @@ paths:
         '403':
           description: Browser Origin is not accepted.
         '429':
-          description: Client or authentication-failure rate limit exceeded.
+          description: Client, authentication-attempt, or authentication-failure rate limit exceeded.
         '500':
           description: External capability operation failed.
 
@@ -1463,6 +1463,7 @@ paths:
         Invokes the canonical Blog Tool Registry through an explicit client scope.
         v1 rejects write/propose Tools even if a client record is misconfigured.
         The API is server-to-server only and rejects browser Origin requests.
+        Bearer authentication attempts share a 6000-per-minute ceiling per source IP across both external operations, in addition to failure and client quotas.
         A successful result is returned only after the invocation audit write is acknowledged.
         If the audit write fails or times out, the result is withheld and no automatic audit retry is attempted.
         An audit record describes the invocation outcome, not proof of response delivery.
@@ -1497,7 +1498,7 @@ paths:
         '403':
           description: Browser Origin is not accepted, or the capability is not authorized or externally readable.
         '429':
-          description: Client or authentication-failure rate limit exceeded.
+          description: Client, authentication-attempt, or authentication-failure rate limit exceeded.
           headers:
             Retry-After:
               schema: {type: integer, example: 60}

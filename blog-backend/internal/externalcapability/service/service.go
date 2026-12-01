@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -214,6 +215,26 @@ func (s *Service) Authenticate(ctx context.Context, rawKey string) (*externaldom
 	}
 	s.repo.TouchLastUsed(ctx, client.ID)
 	return client, nil
+}
+
+// AllowAuthenticationAttempt bounds pre-identity credential lookups per source
+// independently of failed-authentication and authenticated-client quotas.
+// Use the existing limiter namespace and fail closed on storage uncertainty.
+func (s *Service) AllowAuthenticationAttempt(ctx context.Context, sourceIP string) error {
+	sourceIP = strings.TrimSpace(sourceIP)
+	if addr, err := netip.ParseAddr(sourceIP); err == nil && addr.Zone() == "" {
+		sourceIP = addr.Unmap().String()
+	} else {
+		sourceIP = "unknown"
+	}
+	allowed, err := s.limiter.Allow(ctx, "external-auth-attempt:"+sourceIP, maxRateLimitPerMinute, time.Minute)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return ErrRateLimited
+	}
+	return nil
 }
 
 func (s *Service) AllowAuthenticationFailure(ctx context.Context, sourceIP string) error {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	externaldomain "github.com/rushairer/blog-backend/internal/externalcapability/domain"
+	"github.com/rushairer/blog-backend/internal/ratelimit"
 	"github.com/rushairer/blog-backend/internal/tool"
 	tooldomain "github.com/rushairer/blog-backend/internal/tool/domain"
 	"go.uber.org/zap"
@@ -495,5 +496,27 @@ func TestMissingReadRegistryFailsClosed(t *testing.T) {
 		if result != nil || !errors.Is(err, ErrForbidden) {
 			t.Fatalf("missing registry: result=%s err=%v", result, err)
 		}
+	}
+}
+
+func TestAuthenticationAttemptQuotaIsBoundedAndSeparate(t *testing.T) {
+	svc := New(&fakeRepository{}, externalRegistry(), ratelimit.NewMemoryLimiter(), nil)
+	ctx := context.Background()
+	for i := 0; i < maxRateLimitPerMinute; i++ {
+		if err := svc.AllowAuthenticationAttempt(ctx, "2001:db8::1"); err != nil {
+			t.Fatalf("attempt %d: %v", i, err)
+		}
+	}
+	if err := svc.AllowAuthenticationAttempt(ctx, "2001:0db8:0:0:0:0:0:1"); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("equivalent address bypassed admission: %v", err)
+	}
+	if err := svc.AllowAuthenticationAttempt(ctx, "2001:db8::2"); err != nil {
+		t.Fatalf("independent source: %v", err)
+	}
+	if err := svc.AllowAuthenticationFailure(ctx, "2001:db8::1"); err != nil {
+		t.Fatalf("attempt quota consumed failure quota: %v", err)
+	}
+	if err := svc.Allow(ctx, &externaldomain.Client{ID: 7, KeyPrefix: "test-client", RateLimitPerMinute: 1}); err != nil {
+		t.Fatalf("attempt quota consumed client quota: %v", err)
 	}
 }
