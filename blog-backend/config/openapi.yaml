@@ -1448,12 +1448,34 @@ paths:
                 $ref: '#/components/schemas/ExternalCapabilityCatalogResponse'
         '401':
           description: Missing, invalid, expired, disabled, or revoked external API key.
+          headers:
+            WWW-Authenticate:
+              schema: {type: string, example: Bearer}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
         '403':
           description: Browser Origin is not accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
         '429':
           description: Client, authentication-attempt, or authentication-failure rate limit exceeded.
+          headers:
+            Retry-After:
+              schema: {type: integer, example: 60}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
         '500':
           description: External capability operation failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
 
   /external/v1/capabilities/{name}/invoke:
     post:
@@ -1494,17 +1516,40 @@ paths:
                 $ref: '#/components/schemas/ExternalCapabilityInvokeResponse'
         '400':
           description: Invalid capability arguments or request JSON.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
         '401':
           description: Missing, invalid, expired, disabled, or revoked external API key.
+          headers:
+            WWW-Authenticate:
+              schema: {type: string, example: Bearer}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
         '403':
           description: Browser Origin is not accepted, or the capability is not authorized or externally readable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
         '429':
           description: Client, authentication-attempt, or authentication-failure rate limit exceeded.
           headers:
             Retry-After:
               schema: {type: integer, example: 60}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
         '413':
           description: JSON request exceeds the 2 MiB limit.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
         '500':
           description: External capability operation failed, including unavailable invocation audit. No successful result is returned.
           content:
