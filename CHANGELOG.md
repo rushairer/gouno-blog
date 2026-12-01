@@ -12,6 +12,8 @@ this file. The format follows Keep a Changelog and Semantic Versioning.
 
 ### Security
 
+- Refresh all five exact Alpine OpenSSL package pairs to 3.5.10-r0 after the upstream repository advanced on 2026-12-01; preserve immutable base images, the existing patch floor and matching-pin/scanner gates.
+
 - Refresh the exact OpenSSL package pins to 3.5.9-r2 across all five Alpine stages after the package repository revision changed; retain the existing security floor and both image scanners, and enforce matching package revisions across stages.
 
 - Separate Agent text HTTP response receipt from decoded model outcome. Persist one acknowledged decode state after parsing; withhold text and Tool calls when that evidence is uncertain, while retaining observed tokens and never replaying.
