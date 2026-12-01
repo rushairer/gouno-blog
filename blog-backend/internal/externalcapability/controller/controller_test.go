@@ -21,6 +21,11 @@ type fakeCapabilityService struct {
 	created         *externaldomain.CreatedClient
 	invoked         string
 	authFailureErr  error
+	authAttemptErr  error
+	authAttempts    int
+	authCalls       int
+	authFailures    int
+	clientLimits    int
 	invokeErr       error
 }
 
@@ -49,15 +54,22 @@ func (s *fakeCapabilityService) RevokeClient(context.Context, int64) error {
 	return nil
 }
 func (s *fakeCapabilityService) Authenticate(_ context.Context, key string) (*externaldomain.Client, error) {
+	s.authCalls++
 	if key != "gouno_live_valid" {
 		return nil, externalservice.ErrUnauthorized
 	}
 	return s.client, nil
 }
+func (s *fakeCapabilityService) AllowAuthenticationAttempt(context.Context, string) error {
+	s.authAttempts++
+	return s.authAttemptErr
+}
 func (s *fakeCapabilityService) AllowAuthenticationFailure(context.Context, string) error {
+	s.authFailures++
 	return s.authFailureErr
 }
 func (s *fakeCapabilityService) Allow(context.Context, *externaldomain.Client) error {
+	s.clientLimits++
 	return nil
 }
 func (s *fakeCapabilityService) RecordRateLimited(context.Context, *externaldomain.Client, string, string, string) {}
@@ -329,6 +341,50 @@ func TestExternalInvocationRequiresJSONObjectBeforeDispatch(t *testing.T) {
 				if string(body["message"]) != `"invalid external capability request"` || strings.Contains(response.Body.String(), "private-fixture") {
 					t.Fatalf("unexpected error envelope: %s", response.Body.String())
 				}
+			}
+		})
+	}
+}
+
+func TestAuthenticationAdmissionPrecedesCredentialLookup(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name, header, origin string
+		admissionErr, failureErr error
+		status, attempts, lookups, failures, clientLimits int
+	}{
+		{name: "limited", header: "Bearer gouno_live_valid", admissionErr: externalservice.ErrRateLimited, status: 429, attempts: 1},
+		{name: "uncertain", header: "Bearer gouno_live_valid", admissionErr: errors.New("private-redis-cause"), status: 500, attempts: 1},
+		{name: "missing", status: 401},
+		{name: "browser", header: "Bearer gouno_live_valid", origin: "https://example.com", status: 403},
+		{name: "valid", header: "Bearer gouno_live_valid", status: 200, attempts: 1, lookups: 1, clientLimits: 1},
+		{name: "invalid", header: "Bearer gouno_live_invalid", status: 401, attempts: 1, lookups: 1, failures: 1},
+		{name: "failure quota", header: "Bearer gouno_live_invalid", failureErr: externalservice.ErrRateLimited, status: 429, attempts: 1, lookups: 1, failures: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &fakeCapabilityService{
+				client: &externaldomain.Client{ID: 1, Enabled: true, RateLimitPerMinute: 60},
+				authAttemptErr: tc.admissionErr, authFailureErr: tc.failureErr,
+			}
+			ctrl := New(svc)
+			router := gin.New()
+			group := router.Group("/api/external/v1")
+			group.Use(ctrl.RejectBrowserOrigin(), ctrl.Authenticate(), ctrl.RateLimit())
+			group.GET("/capabilities", ctrl.Catalog)
+			req := httptest.NewRequest(http.MethodGet, "/api/external/v1/capabilities", nil)
+			req.Header.Set("Authorization", tc.header)
+			req.Header.Set("Origin", tc.origin)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != tc.status || svc.authAttempts != tc.attempts || svc.authCalls != tc.lookups ||
+				svc.authFailures != tc.failures || svc.clientLimits != tc.clientLimits {
+				t.Fatalf("status=%d admission=%d lookup=%d failure=%d client=%d", rec.Code, svc.authAttempts, svc.authCalls, svc.authFailures, svc.clientLimits)
+			}
+			if strings.Contains(rec.Body.String(), "private-redis-cause") {
+				t.Fatal("raw infrastructure diagnostic escaped")
+			}
+			if tc.status == 429 && rec.Header().Get("Retry-After") != "60" {
+				t.Fatal("rate-limit response lost Retry-After")
 			}
 		})
 	}

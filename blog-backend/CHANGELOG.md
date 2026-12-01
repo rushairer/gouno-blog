@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Bound External Capability Bearer authentication attempts by source before credential lookup, keeping the separate failure and client quotas and failing closed on limiter errors.
+
 - Reject non-object External Capability invocation envelopes and explicitly supplied non-object arguments before Tool dispatch, matching the existing OpenAPI schema; preserve omitted-arguments defaults and bounded JSON errors.
 
 - Project historical Agent and Workflow failure notification bodies into fixed summaries on notification and Analytics alert reads; preserve stored evidence, links and unrelated notification content.

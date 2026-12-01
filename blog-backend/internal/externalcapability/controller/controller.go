@@ -31,6 +31,7 @@ type CapabilityService interface {
 	RotateClientKey(context.Context, int64) (*externaldomain.CreatedClient, error)
 	RevokeClient(context.Context, int64) error
 	Authenticate(context.Context, string) (*externaldomain.Client, error)
+	AllowAuthenticationAttempt(context.Context, string) error
 	AllowAuthenticationFailure(context.Context, string) error
 	Allow(context.Context, *externaldomain.Client) error
 	RecordRateLimited(context.Context, *externaldomain.Client, string, string, string)
@@ -244,6 +245,13 @@ func (ctrl *Controller) Authenticate() gin.HandlerFunc {
 		header := strings.TrimSpace(c.GetHeader("Authorization"))
 		if !strings.HasPrefix(header, "Bearer ") {
 			writeError(c, externalservice.ErrUnauthorized)
+			c.Abort()
+			return
+		}
+		// Bound database credential lookups before authentication. A denied
+		// or uncertain admission never reaches the credential repository.
+		if err := ctrl.service.AllowAuthenticationAttempt(c.Request.Context(), c.ClientIP()); err != nil {
+			writeError(c, err)
 			c.Abort()
 			return
 		}
