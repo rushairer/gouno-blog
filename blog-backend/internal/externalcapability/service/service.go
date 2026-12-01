@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -261,7 +262,9 @@ func (s *Service) Allow(ctx context.Context, client *externaldomain.Client) erro
 	if client == nil || client.ID <= 0 {
 		return ErrUnauthorized
 	}
-	allowed, err := s.limiter.Allow(ctx, "external-capability:"+client.KeyPrefix, client.RateLimitPerMinute, time.Minute)
+	// Use the persisted client identity, not the mutable display prefix of its key.
+	// Keep the new namespace distinct from legacy prefix-based counters.
+	allowed, err := s.limiter.Allow(ctx, "external-capability-client:"+strconv.FormatInt(client.ID, 10), client.RateLimitPerMinute, time.Minute)
 	if err != nil {
 		return err
 	}

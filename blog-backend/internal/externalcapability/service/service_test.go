@@ -520,3 +520,60 @@ func TestAuthenticationAttemptQuotaIsBoundedAndSeparate(t *testing.T) {
 		t.Fatalf("attempt quota consumed client quota: %v", err)
 	}
 }
+
+func TestClientRateLimitSurvivesKeyRotation(t *testing.T) {
+	ctx := context.Background()
+	repo := &fakeRepository{}
+	svc := New(repo, externalRegistry(), ratelimit.NewMemoryLimiter(), nil)
+	created, err := svc.CreateClient(ctx, "Reporting", []string{"content.safe_read"}, true, 1, nil, &testPrincipalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := svc.Authenticate(ctx, created.APIKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Allow(ctx, client); err != nil {
+		t.Fatalf("first admission: %v", err)
+	}
+	rotated, err := svc.RotateClientKey(ctx, client.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotated.Client.ID != client.ID || rotated.APIKey == created.APIKey {
+		t.Fatal("rotation must retain identity and replace the credential")
+	}
+	if _, err := svc.Authenticate(ctx, created.APIKey); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("old credential authentication error = %v", err)
+	}
+	current, err := svc.Authenticate(ctx, rotated.APIKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Ensure the test does not rely on randomly generated prefixes differing.
+	current.KeyPrefix = client.KeyPrefix + "-changed"
+	if err := svc.Allow(ctx, current); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("rotation reset client quota: %v", err)
+	}
+	if err := svc.RevokeClient(ctx, client.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Authenticate(ctx, rotated.APIKey); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("revoked credential authentication error = %v", err)
+	}
+}
+
+func TestClientRateLimitSeparatesIdentitiesWithSamePrefix(t *testing.T) {
+	ctx := context.Background()
+	svc := New(&fakeRepository{}, externalRegistry(), ratelimit.NewMemoryLimiter(), nil)
+	first := &externaldomain.Client{ID: 9007199254740992, KeyPrefix: "shared-prefix", RateLimitPerMinute: 1}
+	second := &externaldomain.Client{ID: 9007199254740993, KeyPrefix: first.KeyPrefix, RateLimitPerMinute: 1}
+	for _, client := range []*externaldomain.Client{first, second} {
+		if err := svc.Allow(ctx, client); err != nil {
+			t.Fatalf("independent admission: %v", err)
+		}
+		if err := svc.Allow(ctx, client); !errors.Is(err, ErrRateLimited) {
+			t.Fatalf("quota exhaustion: %v", err)
+		}
+	}
+}

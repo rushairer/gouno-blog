@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Scope External Capability client quotas to the persisted client ID rather than the credential display prefix, so key rotation preserves the quota and unrelated clients cannot share a prefix-based counter.
+
 - Bound External Capability Bearer authentication attempts by source before credential lookup, keeping the separate failure and client quotas and failing closed on limiter errors.
 
 - Reject non-object External Capability invocation envelopes and explicitly supplied non-object arguments before Tool dispatch, matching the existing OpenAPI schema; preserve omitted-arguments defaults and bounded JSON errors.
