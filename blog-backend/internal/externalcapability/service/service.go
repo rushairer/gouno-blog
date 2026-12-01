@@ -218,17 +218,20 @@ func (s *Service) Authenticate(ctx context.Context, rawKey string) (*externaldom
 	return client, nil
 }
 
+// authenticationSourceKey gives both pre-authentication quotas the same
+// canonical source identity without merging their independent windows.
+func authenticationSourceKey(sourceIP string) string {
+	if addr, err := netip.ParseAddr(strings.TrimSpace(sourceIP)); err == nil && addr.Zone() == "" {
+		return addr.Unmap().String()
+	}
+	return "unknown"
+}
+
 // AllowAuthenticationAttempt bounds pre-identity credential lookups per source
 // independently of failed-authentication and authenticated-client quotas.
 // Use the existing limiter namespace and fail closed on storage uncertainty.
 func (s *Service) AllowAuthenticationAttempt(ctx context.Context, sourceIP string) error {
-	sourceIP = strings.TrimSpace(sourceIP)
-	if addr, err := netip.ParseAddr(sourceIP); err == nil && addr.Zone() == "" {
-		sourceIP = addr.Unmap().String()
-	} else {
-		sourceIP = "unknown"
-	}
-	allowed, err := s.limiter.Allow(ctx, "external-auth-attempt:"+sourceIP, maxRateLimitPerMinute, time.Minute)
+	allowed, err := s.limiter.Allow(ctx, "external-auth-attempt:"+authenticationSourceKey(sourceIP), maxRateLimitPerMinute, time.Minute)
 	if err != nil {
 		return err
 	}
@@ -239,13 +242,9 @@ func (s *Service) AllowAuthenticationAttempt(ctx context.Context, sourceIP strin
 }
 
 func (s *Service) AllowAuthenticationFailure(ctx context.Context, sourceIP string) error {
-	sourceIP = strings.TrimSpace(sourceIP)
-	if sourceIP == "" {
-		sourceIP = "unknown"
-	}
 	allowed, err := s.limiter.Allow(
 		ctx,
-		"external-auth-failure:"+sourceIP,
+		"external-auth-failure:"+authenticationSourceKey(sourceIP),
 		authFailureRateLimitPerMinute,
 		time.Minute,
 	)

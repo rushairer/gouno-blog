@@ -577,3 +577,37 @@ func TestClientRateLimitSeparatesIdentitiesWithSamePrefix(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthenticationFailureQuotaUsesCanonicalSource(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		first       string
+		equivalent  []string
+		independent string
+	}{
+		{"IPv6", "2001:db8::1", []string{"2001:0DB8:0:0:0:0:0:1", " 2001:db8::1 "}, "2001:db8::2"},
+		{"IPv4", "192.0.2.1", []string{"::ffff:192.0.2.1", "::ffff:c000:201"}, "192.0.2.2"},
+		{"unknown", "", []string{"not-an-address", "fe80::1%eth0", "192.0.2.1:80", " "}, "192.0.2.1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			svc := New(&fakeRepository{}, externalRegistry(), ratelimit.NewMemoryLimiter(), nil)
+			for i := 0; i < authFailureRateLimitPerMinute; i++ {
+				if err := svc.AllowAuthenticationFailure(ctx, tc.first); err != nil {
+					t.Fatalf("failure admission %d: %v", i, err)
+				}
+			}
+			for _, alias := range tc.equivalent {
+				if err := svc.AllowAuthenticationFailure(ctx, alias); !errors.Is(err, ErrRateLimited) {
+					t.Fatalf("equivalent source %q bypassed failure quota: %v", alias, err)
+				}
+				if err := svc.AllowAuthenticationAttempt(ctx, alias); err != nil {
+					t.Fatalf("failure quota affected independent attempt quota: %v", err)
+				}
+			}
+			if err := svc.AllowAuthenticationFailure(ctx, tc.independent); err != nil {
+				t.Fatalf("independent source: %v", err)
+			}
+		})
+	}
+}
