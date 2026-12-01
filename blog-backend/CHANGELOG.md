@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Canonicalize External Capability authentication failure source addresses with the same identity function as authentication admission, while preserving independent quota windows.
+
 - Scope External Capability client quotas to the persisted client ID rather than the credential display prefix, so key rotation preserves the quota and unrelated clients cannot share a prefix-based counter.
 
 - Bound External Capability Bearer authentication attempts by source before credential lookup, keeping the separate failure and client quotas and failing closed on limiter errors.
