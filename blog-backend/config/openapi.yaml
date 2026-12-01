@@ -1433,7 +1433,7 @@ paths:
     get:
       operationId: listExternalCapabilities
       summary: List capabilities authorized for this external API client
-      description: Server-to-server only. Browser requests carrying Origin are rejected. Bearer authentication attempts share a 6000-per-minute ceiling per source IP across both external operations, in addition to failure and client quotas.
+      description: Server-to-server only. Browser requests carrying Origin are rejected. Bearer authentication attempts share a 6000-per-minute ceiling per source IP across both external operations, in addition to failure and client quotas. The authenticated client quota is shared across both operations and is not reset by credential rotation.
       security:
         - ExternalAPIKey: []
       responses:
@@ -1464,6 +1464,7 @@ paths:
         v1 rejects write/propose Tools even if a client record is misconfigured.
         The API is server-to-server only and rejects browser Origin requests.
         Bearer authentication attempts share a 6000-per-minute ceiling per source IP across both external operations, in addition to failure and client quotas.
+        The authenticated client quota is shared across both operations and is not reset by credential rotation.
         A successful result is returned only after the invocation audit write is acknowledged.
         If the audit write fails or times out, the result is withheld and no automatic audit retry is attempted.
         An audit record describes the invocation outcome, not proof of response delivery.
