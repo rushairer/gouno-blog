@@ -15,6 +15,7 @@ import (
 	"time"
 
 	communitydomain "github.com/rushairer/blog-backend/internal/community/domain"
+	notificationdomain "github.com/rushairer/blog-backend/internal/notification/domain"
 )
 
 var (
@@ -216,7 +217,26 @@ func (s *CommunityService) ListNotifications(ctx context.Context, principalID in
 	if pageSize < 1 || pageSize > 100 {
 		pageSize = 20
 	}
-	return s.repo.ListNotifications(ctx, principalID, pageSize, (page-1)*pageSize)
+	items, unread, err := s.repo.ListNotifications(ctx, principalID, pageSize, (page-1)*pageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+	if items == nil {
+		return nil, unread, nil
+	}
+	result := make([]*communitydomain.Notification, len(items))
+	for i, item := range items {
+		result[i] = item
+		if item == nil {
+			continue
+		}
+		if body := notificationdomain.FailureResponseBody(item.Type, item.Body); body != item.Body {
+			snapshot := *item
+			snapshot.Body = body
+			result[i] = &snapshot
+		}
+	}
+	return result, unread, nil
 }
 
 func (s *CommunityService) ReadNotification(ctx context.Context, principalID, id int64) error {
