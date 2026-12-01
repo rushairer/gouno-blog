@@ -46,6 +46,18 @@ class ImageSecurityContractTest(unittest.TestCase):
                         self.assertEqual(len(pins), 1, "missing or ambiguous exact package pin")
                         self.assertGreaterEqual(tuple(map(int, pins[0])), (3, 5, 9, 1))
 
+    def test_openssl_pins_match_across_alpine_stages(self) -> None:
+        versions = set()
+        for component in ("blog-backend", "seed", "blog-frontend"):
+            dockerfile = (REPO_ROOT / component / "Dockerfile").read_text(encoding="utf-8")
+            stages = re.split(r"(?m)^FROM ", dockerfile)[1:]
+            for stage in (stages[1:] if component == "blog-frontend" else stages):
+                for package in ("libcrypto3", "libssl3"):
+                    pins = re.findall(rf"\b{package}=(\d+\.\d+\.\d+-r\d+)(?=\s|$)", stage)
+                    self.assertEqual(len(pins), 1, (component, package))
+                    versions.add(pins[0])
+        self.assertEqual(len(versions), 1, "OpenSSL package revisions must stay synchronized")
+
     def test_static_frontend_uses_immutable_minimal_runtime(self) -> None:
         frontend = (REPO_ROOT / "blog-frontend" / "Dockerfile").read_text(encoding="utf-8")
         runtime = re.search(
