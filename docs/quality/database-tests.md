@@ -26,7 +26,7 @@ CI 使用完全相同的入口。无需设置数据库环境变量；若已设�
 
 ## 怎样阻止假绿灯
 
-入口自动枚举 `blog-backend/internal/*/*_integration_test.go` 中顶层
+入口自动枚举 `blog-backend/internal/**/*_integration_test.go`（递归查找） 中顶层
 `func TestX(t *testing.T)` 作为必跑清单，报告具体测试名。新增测试应沿用该签名；
 改用其他组织方式时必须同步门禁发现规则。空清单或缺少迁移包直接失败。
 
