@@ -1565,6 +1565,13 @@ paths:
       responses:
         '200':
           description: Read-only capabilities currently exposed on the external surface.
+          headers:
+            Cache-Control:
+              schema: {type: string, example: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityCatalogResponse'
 
   /admin/external-api/clients:
     get:
@@ -1574,6 +1581,13 @@ paths:
       responses:
         '200':
           description: Client metadata. Raw API keys are never returned.
+          headers:
+            Cache-Control:
+              schema: {type: string, example: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalAPIClientListResponse'
     post:
       summary: Create an external API client
       description: Requires recent MFA. The raw API key is returned exactly once in this response and is never stored in plaintext.
@@ -1587,7 +1601,14 @@ paths:
               $ref: '#/components/schemas/ExternalAPIClientCreateRequest'
       responses:
         '201':
-          description: Client created and one-time API key returned.
+          description: Client created and one-time API key returned. The existing success envelope code is 200 while the HTTP status is 201.
+          headers:
+            Cache-Control:
+              schema: {type: string, example: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalAPICreatedClientResponse'
         '400':
           description: Invalid expiry or rate limit.
         '403':
@@ -1612,6 +1633,10 @@ paths:
       responses:
         '200':
           description: Client policy updated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalAPIClientResponse'
         '404':
           description: Client not found or already revoked.
         '413':
@@ -1626,6 +1651,10 @@ paths:
       responses:
         '200':
           description: Client revoked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalAPIClientRevokedResponse'
         '404':
           description: Client not found or already revoked.
 
@@ -1640,6 +1669,13 @@ paths:
       responses:
         '200':
           description: Key rotated and one-time replacement key returned.
+          headers:
+            Cache-Control:
+              schema: {type: string, example: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalAPICreatedClientResponse'
         '404':
           description: Client not found or revoked.
 
@@ -1666,6 +1702,13 @@ paths:
       responses:
         '200':
           description: Newest invocation audits, optionally filtered by client.
+          headers:
+            Cache-Control:
+              schema: {type: string, example: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalInvocationAuditListResponse'
 
 components:
   parameters:
@@ -1824,6 +1867,52 @@ components:
           type: string
           enum: [read]
         scope: {type: object, additionalProperties: true}
+    ExternalAPIClientListResponse:
+      type: object
+      required: [code, message, data]
+      properties:
+        code: {type: integer, enum: [200]}
+        message: {type: string, enum: [success]}
+        data:
+          type: array
+          items: {$ref: '#/components/schemas/ExternalAPIClient'}
+    ExternalAPIClientResponse:
+      type: object
+      required: [code, message, data]
+      properties:
+        code: {type: integer, enum: [200]}
+        message: {type: string, enum: [success]}
+        data:
+          $ref: '#/components/schemas/ExternalAPIClient'
+    ExternalAPICreatedClientResponse:
+      type: object
+      required: [code, message, data]
+      properties:
+        code: {type: integer, enum: [200]}
+        message: {type: string, enum: [success]}
+        data:
+          $ref: '#/components/schemas/ExternalAPICreatedClient'
+    ExternalAPIClientRevokedResponse:
+      type: object
+      required: [code, message, data]
+      properties:
+        code: {type: integer, enum: [200]}
+        message: {type: string, enum: [success]}
+        data:
+          type: object
+          required: [revoked]
+          additionalProperties: false
+          properties:
+            revoked: {type: boolean, enum: [true]}
+    ExternalInvocationAuditListResponse:
+      type: object
+      required: [code, message, data]
+      properties:
+        code: {type: integer, enum: [200]}
+        message: {type: string, enum: [success]}
+        data:
+          type: array
+          items: {$ref: '#/components/schemas/ExternalInvocationAudit'}
     ExternalAPIClient:
       type: object
       required: [id, name, key_prefix, capabilities, enabled, rate_limit_per_minute, created_at, updated_at]
@@ -1841,6 +1930,7 @@ components:
         rate_limit_per_minute: {type: integer, minimum: 1, maximum: 6000}
         expires_at: {type: string, format: date-time, nullable: true}
         last_used_at: {type: string, format: date-time, nullable: true}
+        created_by_principal_id: {type: integer, format: int64}
         revoked_at: {type: string, format: date-time, nullable: true}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
@@ -1893,7 +1983,7 @@ components:
           $ref: '#/components/schemas/ExternalAPIClient'
         api_key:
           type: string
-          writeOnly: true
+          readOnly: true
           example: gouno_live_example-secret-shown-once
           description: Returned only on create or rotate. Store it securely; the server persists only its SHA-256 digest.
     ExternalCapabilityInvokeRequest:
