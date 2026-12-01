@@ -285,3 +285,51 @@ func TestExternalInvocationAuditFailureReturnsRedacted500WithoutResult(t *testin
 		t.Fatalf("unsafe or changed audit failure response: %s", response.Body.String())
 	}
 }
+
+func TestExternalInvocationRequiresJSONObjectBeforeDispatch(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name string
+		body string
+		want int
+		invoked string
+	}{
+		{name: "null envelope", body: "null", want: http.StatusBadRequest},
+		{name: "array envelope", body: "[]", want: http.StatusBadRequest},
+		{name: "null arguments", body: `{"arguments":null}`, want: http.StatusBadRequest},
+		{name: "array arguments", body: `{"arguments":[]}`, want: http.StatusBadRequest},
+		{name: "string arguments", body: `{"arguments":"private-fixture"}`, want: http.StatusBadRequest},
+		{name: "boolean arguments", body: `{"arguments":true}`, want: http.StatusBadRequest},
+		{name: "number arguments", body: `{"arguments":1}`, want: http.StatusBadRequest},
+		{name: "trailing object", body: `{} {}`, want: http.StatusBadRequest},
+		{name: "omitted arguments", body: `{}`, want: http.StatusOK, invoked: "content.list_published_posts:"},
+		{name: "object arguments", body: `{"arguments":{"id":9007199254740993}}`, want: http.StatusOK, invoked: `content.list_published_posts:{"id":9007199254740993}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service := &fakeCapabilityService{
+				client: &externaldomain.Client{ID: 1, Enabled: true, RateLimitPerMinute: 60},
+			}
+			ctrl := New(service)
+			router := gin.New()
+			group := router.Group("/api/external/v1")
+			group.Use(ctrl.RejectBrowserOrigin(), ctrl.Authenticate(), ctrl.RateLimit())
+			group.POST("/capabilities/:name/invoke", ctrl.Invoke)
+			req := httptest.NewRequest(http.MethodPost, "/api/external/v1/capabilities/content.list_published_posts/invoke", strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer gouno_live_valid")
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, req)
+			if response.Code != tc.want || service.invoked != tc.invoked {
+				t.Fatalf("status=%d invoked=%q body=%s", response.Code, service.invoked, response.Body.String())
+			}
+			if tc.want == http.StatusBadRequest {
+				var body map[string]json.RawMessage
+				if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+					t.Fatal(err)
+				}
+				if string(body["message"]) != `"invalid external capability request"` || strings.Contains(response.Body.String(), "private-fixture") {
+					t.Fatalf("unexpected error envelope: %s", response.Body.String())
+				}
+			}
+		})
+	}
+}
