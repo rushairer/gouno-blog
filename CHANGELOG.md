@@ -12,6 +12,8 @@ this file. The format follows Keep a Changelog and Semantic Versioning.
 
 ### Security
 
+- Pin the BusyBox package family (`busybox`, `busybox-binsh`, `ssl_client`) to 1.37.0-r32 across the five governed Alpine stages for CVE-2026-140044; enforce a synchronized security floor without changing immutable base digests or scanner policy.
+
 - Refresh all five exact Alpine OpenSSL package pairs to 3.5.10-r0 after the upstream repository advanced on 2026-12-01; preserve immutable base images, the existing patch floor and matching-pin/scanner gates.
 
 - Refresh the exact OpenSSL package pins to 3.5.9-r2 across all five Alpine stages after the package repository revision changed; retain the existing security floor and both image scanners, and enforce matching package revisions across stages.

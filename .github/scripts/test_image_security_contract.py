@@ -58,6 +58,25 @@ class ImageSecurityContractTest(unittest.TestCase):
                     versions.add(pins[0])
         self.assertEqual(len(versions), 1, "OpenSSL package revisions must stay synchronized")
 
+    def test_busybox_security_floor_and_matching_pins_in_alpine_stages(self) -> None:
+        versions = set()
+        for component in ("blog-backend", "seed", "blog-frontend"):
+            dockerfile = (REPO_ROOT / component / "Dockerfile").read_text(encoding="utf-8")
+            stages = re.split(r"(?m)^FROM ", dockerfile)[1:]
+            self.assertEqual(len(stages), 2, component)
+            for stage in (stages[1:] if component == "blog-frontend" else stages):
+                for package in ("busybox", "busybox-binsh", "ssl_client"):
+                    with self.subTest(component=component, stage=stage.splitlines()[0], package=package):
+                        pins = re.findall(
+                            rf"\b{package}=(\d+)\.(\d+)\.(\d+)-r(\d+)(?=\s|$)",
+                            stage,
+                        )
+                        self.assertEqual(len(pins), 1, "missing or ambiguous exact package pin")
+                        version = tuple(map(int, pins[0]))
+                        self.assertGreaterEqual(version, (1, 37, 0, 32), "CVE-2026-140044")
+                        versions.add(version)
+        self.assertEqual(len(versions), 1, "BusyBox package revisions must stay synchronized")
+
     def test_static_frontend_uses_immutable_minimal_runtime(self) -> None:
         frontend = (REPO_ROOT / "blog-frontend" / "Dockerfile").read_text(encoding="utf-8")
         runtime = re.search(
