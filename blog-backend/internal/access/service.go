@@ -116,11 +116,26 @@ type SecurityAudit struct {
 }
 
 func (s *Service) RecordSecurityAudit(ctx context.Context, value SecurityAudit) error {
+	return recordSecurityAudit(ctx, s.db, value)
+}
+
+// RecordSecurityAuditTx uses Access-owned SQL within a caller-owned transaction.
+// It does not commit, retry or fall back to a separate connection.
+func (s *Service) RecordSecurityAuditTx(ctx context.Context, tx *sql.Tx, value SecurityAudit) error {
+	if tx == nil {
+		return fmt.Errorf("security audit requires a transaction")
+	}
+	return recordSecurityAudit(ctx, tx, value)
+}
+
+func recordSecurityAudit(ctx context.Context, executor interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, value SecurityAudit) error {
 	if value.ActorPrincipalID <= 0 || strings.TrimSpace(value.Action) == "" {
 		return fmt.Errorf("security audit requires actor and action")
 	}
 	amr, _ := json.Marshal(value.AMR)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO blog_authorization_audits
+	_, err := executor.ExecContext(ctx, `INSERT INTO blog_authorization_audits
 		(actor_principal_id,action,result,session_id,request_id,source_ip,acr,amr,auth_time)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, value.ActorPrincipalID, value.Action,
 		value.Result, value.SessionID, value.RequestID, value.SourceIP, value.ACR, amr, value.AuthTime)
