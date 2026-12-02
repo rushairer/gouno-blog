@@ -68,7 +68,7 @@ class ImageSecurityContractTest(unittest.TestCase):
                 for package in ("busybox", "busybox-binsh", "ssl_client"):
                     with self.subTest(component=component, stage=stage.splitlines()[0], package=package):
                         pins = re.findall(
-                            rf"\\b{package}=(\\d+)\\.(\\d+)\\.(\\d+)-r(\\d+)(?=\\s|$)",
+                            rf"\b{package}=(\d+)\.(\d+)\.(\d+)-r(\d+)(?=\s|$)",
                             stage,
                         )
                         self.assertEqual(len(pins), 1, "missing or ambiguous exact package pin")
