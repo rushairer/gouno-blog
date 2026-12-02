@@ -39,15 +39,19 @@ const (
 	invocationAuditTimeout           = 2 * time.Second
 )
 
-type ClientRepository interface {
+type clientMutationWriter interface {
 	Create(context.Context, *externaldomain.Client, []byte) error
+	UpdatePolicy(context.Context, int64, string, []string, bool, int, *time.Time) (*externaldomain.Client, error)
+	RotateKey(context.Context, int64, string, []byte) (*externaldomain.Client, error)
+	Revoke(context.Context, int64) error
+}
+
+type ClientRepository interface {
+	clientMutationWriter
 	List(context.Context) ([]externaldomain.Client, error)
 	ListAudits(context.Context, int64, int) ([]externaldomain.InvocationAudit, error)
 	FindByKeyHash(context.Context, []byte) (*externaldomain.Client, error)
 	FindByID(context.Context, int64) (*externaldomain.Client, error)
-	UpdatePolicy(context.Context, int64, string, []string, bool, int, *time.Time) (*externaldomain.Client, error)
-	RotateKey(context.Context, int64, string, []byte) (*externaldomain.Client, error)
-	Revoke(context.Context, int64) error
 	TouchLastUsed(context.Context, int64)
 	RecordAudit(context.Context, externaldomain.InvocationAudit) error
 }
@@ -102,6 +106,10 @@ func (s *Service) CatalogForClient(client *externaldomain.Client) []tool.Catalog
 }
 
 func (s *Service) CreateClient(ctx context.Context, name string, capabilities []string, enabled bool, rateLimit int, expiresAt *time.Time, principalID *int64) (*externaldomain.CreatedClient, error) {
+	return s.createClient(ctx, s.repo, name, capabilities, enabled, rateLimit, expiresAt, principalID)
+}
+
+func (s *Service) createClient(ctx context.Context, writer clientMutationWriter, name string, capabilities []string, enabled bool, rateLimit int, expiresAt *time.Time, principalID *int64) (*externaldomain.CreatedClient, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || len([]rune(name)) > 120 ||
 		principalID == nil || *principalID <= 0 ||
@@ -125,7 +133,7 @@ func (s *Service) CreateClient(ctx context.Context, name string, capabilities []
 		Enabled: enabled, RateLimitPerMinute: rateLimit, ExpiresAt: expiresAt,
 		CreatedByPrincipalID: principalID,
 	}
-	if err := s.repo.Create(ctx, item, keyHash); err != nil {
+	if err := writer.Create(ctx, item, keyHash); err != nil {
 		return nil, err
 	}
 	return &externaldomain.CreatedClient{Client: *item, APIKey: rawKey}, nil
@@ -149,6 +157,10 @@ func (s *Service) ListAudits(ctx context.Context, clientID int64, limit int) ([]
 }
 
 func (s *Service) UpdateClient(ctx context.Context, id int64, name string, capabilities []string, enabled bool, rateLimit int, expiresAt *time.Time) (*externaldomain.Client, error) {
+	return s.updateClient(ctx, s.repo, id, name, capabilities, enabled, rateLimit, expiresAt)
+}
+
+func (s *Service) updateClient(ctx context.Context, writer clientMutationWriter, id int64, name string, capabilities []string, enabled bool, rateLimit int, expiresAt *time.Time) (*externaldomain.Client, error) {
 	if id <= 0 || strings.TrimSpace(name) == "" || len([]rune(strings.TrimSpace(name))) > 120 ||
 		(expiresAt != nil && !expiresAt.After(time.Now())) {
 		return nil, ErrInvalid
@@ -161,7 +173,7 @@ func (s *Service) UpdateClient(ctx context.Context, id int64, name string, capab
 	if err != nil {
 		return nil, err
 	}
-	item, err := s.repo.UpdatePolicy(ctx, id, strings.TrimSpace(name), capabilities, enabled, rateLimit, expiresAt)
+	item, err := writer.UpdatePolicy(ctx, id, strings.TrimSpace(name), capabilities, enabled, rateLimit, expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -169,6 +181,10 @@ func (s *Service) UpdateClient(ctx context.Context, id int64, name string, capab
 }
 
 func (s *Service) RotateClientKey(ctx context.Context, id int64) (*externaldomain.CreatedClient, error) {
+	return s.rotateClientKey(ctx, s.repo, id)
+}
+
+func (s *Service) rotateClientKey(ctx context.Context, writer clientMutationWriter, id int64) (*externaldomain.CreatedClient, error) {
 	if id <= 0 {
 		return nil, ErrInvalid
 	}
@@ -176,7 +192,7 @@ func (s *Service) RotateClientKey(ctx context.Context, id int64) (*externaldomai
 	if err != nil {
 		return nil, err
 	}
-	item, err := s.repo.RotateKey(ctx, id, keyPrefix, keyHash)
+	item, err := writer.RotateKey(ctx, id, keyPrefix, keyHash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -187,10 +203,14 @@ func (s *Service) RotateClientKey(ctx context.Context, id int64) (*externaldomai
 }
 
 func (s *Service) RevokeClient(ctx context.Context, id int64) error {
+	return s.revokeClient(ctx, s.repo, id)
+}
+
+func (s *Service) revokeClient(ctx context.Context, writer clientMutationWriter, id int64) error {
 	if id <= 0 {
 		return ErrInvalid
 	}
-	err := s.repo.Revoke(ctx, id)
+	err := writer.Revoke(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
