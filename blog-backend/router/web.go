@@ -444,13 +444,15 @@ func RegisterWebRouterWithOptions(server *gin.Engine, opts WebRouterOptions) {
 				aiOps.POST("/admin/ai-index/evaluate", knowledgeCtrl.EvaluateIndex)
 			}
 			if opts.ExternalCtrl != nil {
-				aiOps.GET("/admin/external-api/capabilities", opts.ExternalCtrl.ListExternalCapabilities)
-				aiOps.GET("/admin/external-api/clients", opts.ExternalCtrl.ListClients)
-				aiOps.GET("/admin/external-api/audits", opts.ExternalCtrl.ListAudits)
-				aiOps.POST("/admin/external-api/clients", opts.ExternalCtrl.CreateClient)
-				aiOps.PUT("/admin/external-api/clients/:id", opts.ExternalCtrl.UpdateClient)
-				aiOps.POST("/admin/external-api/clients/:id/rotate", opts.ExternalCtrl.RotateClientKey)
-				aiOps.DELETE("/admin/external-api/clients/:id", opts.ExternalCtrl.RevokeClient)
+				externalAdmin := api.Group("")
+				externalAdmin.Use(userAuth, accessAuth, middleware.RequireBlogPermission(accessService, access.PermissionManageAI), middleware.RequireAAL2(), middleware.RequireRecentMFAForUnsafeMethods(), middleware.AuditExternalCapabilityChanges(accessService))
+				externalAdmin.GET("/admin/external-api/capabilities", opts.ExternalCtrl.ListExternalCapabilities)
+				externalAdmin.GET("/admin/external-api/clients", opts.ExternalCtrl.ListClients)
+				externalAdmin.GET("/admin/external-api/audits", opts.ExternalCtrl.ListAudits)
+				externalAdmin.POST("/admin/external-api/clients", opts.ExternalCtrl.CreateClient)
+				externalAdmin.PUT("/admin/external-api/clients/:id", opts.ExternalCtrl.UpdateClient)
+				externalAdmin.POST("/admin/external-api/clients/:id/rotate", opts.ExternalCtrl.RotateClientKey)
+				externalAdmin.DELETE("/admin/external-api/clients/:id", opts.ExternalCtrl.RevokeClient)
 			}
 			if connectorCtrl != nil {
 				aiOps.GET("/admin/ai-connectors", connectorCtrl.ListConnectorProfiles)

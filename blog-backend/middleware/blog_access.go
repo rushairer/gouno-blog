@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
@@ -143,6 +144,23 @@ func RequireRecentMFAForUnsafeMethods() gin.HandlerFunc {
 }
 
 func AuditSensitiveChanges(service *access.Service) gin.HandlerFunc {
+	if service == nil {
+		return func(c *gin.Context) { c.Next() }
+	}
+	return auditSensitiveChanges(service.RecordSecurityAudit, false)
+}
+
+// AuditExternalCapabilityChanges keeps management audit attempts independent
+// of request cancellation. It does not change an already executed mutation's
+// HTTP outcome or retry an uncertain insert.
+func AuditExternalCapabilityChanges(service *access.Service) gin.HandlerFunc {
+	if service == nil {
+		return func(c *gin.Context) { c.Next() }
+	}
+	return auditSensitiveChanges(service.RecordSecurityAudit, true)
+}
+
+func auditSensitiveChanges(record func(context.Context, access.SecurityAudit) error, independent bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead || c.Request.Method == http.MethodOptions {
 			c.Next()
@@ -150,7 +168,7 @@ func AuditSensitiveChanges(service *access.Service) gin.HandlerFunc {
 		}
 		c.Next()
 		snapshot, ok := CurrentBlogAccess(c)
-		if !ok || snapshot.Principal.ID <= 0 || service == nil {
+		if !ok || snapshot.Principal.ID <= 0 || record == nil {
 			return
 		}
 		claims, _ := c.Get("claims")
@@ -192,10 +210,20 @@ func AuditSensitiveChanges(service *access.Service) gin.HandlerFunc {
 		if c.Writer.Status() >= http.StatusBadRequest {
 			result = "failed"
 		}
-		_ = service.RecordSecurityAudit(c.Request.Context(), access.SecurityAudit{
+		ctx := c.Request.Context()
+		if independent {
+			auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer cancel()
+			ctx = auditCtx
+		}
+		err := record(ctx, access.SecurityAudit{
 			ActorPrincipalID: snapshot.Principal.ID, Action: c.Request.Method + " " + c.FullPath(), Result: result,
 			SessionID: sessionDigest, RequestID: requestIDText, SourceIP: c.ClientIP(), ACR: acr, AMR: amr, AuthTime: authTime,
 		})
+		if independent && err != nil {
+			// Never log the cause, request metadata, credentials or response body.
+			recoveryLogger(c).Error("external capability management audit write failed")
+		}
 	}
 }
 
