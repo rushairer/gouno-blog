@@ -42,8 +42,10 @@ func TestExternalManagementTransactionPersistence(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			initialHash := sha256.Sum256([]byte(fmt.Sprintf("initial-%d-%s", actor, operation)))
 			newHash := sha256.Sum256([]byte(fmt.Sprintf("replacement-%d-%s", actor, operation)))
+			initialPrefix := fmt.Sprintf("fixture-%d-%s-i", actor, operation)
+			newPrefix := fmt.Sprintf("fixture-%d-%s-r", actor, operation)
 			item := &externaldomain.Client{
-				Name: "initial", KeyPrefix: "fixture-initial",
+				Name: "initial", KeyPrefix: initialPrefix,
 				Capabilities: []string{"content.safe_read"}, Enabled: true,
 				RateLimitPerMinute: 60, CreatedByPrincipalID: &actor,
 			}
@@ -61,7 +63,7 @@ func TestExternalManagementTransactionPersistence(t *testing.T) {
 					_, err := m.UpdatePolicy(ctx, item.ID, "changed", []string{}, false, 120, nil)
 					return err
 				case "rotate":
-					_, err := m.RotateKey(ctx, item.ID, "fixture-replacement", newHash[:])
+					_, err := m.RotateKey(ctx, item.ID, newPrefix, newHash[:])
 					return err
 				default:
 					return m.Revoke(ctx, item.ID)
@@ -108,7 +110,7 @@ func TestExternalManagementTransactionPersistence(t *testing.T) {
 					t.Fatal(err)
 				}
 				if stored.Name != "initial" || !stored.Enabled || stored.RevokedAt != nil ||
-					stored.KeyPrefix != "fixture-initial" || stored.RateLimitPerMinute != 60 ||
+					stored.KeyPrefix != initialPrefix || stored.RateLimitPerMinute != 60 ||
 					!slices.Equal(stored.Capabilities, []string{"content.safe_read"}) {
 					t.Fatal("failed audit left a business mutation")
 				}
@@ -139,7 +141,7 @@ func TestExternalManagementTransactionPersistence(t *testing.T) {
 				}
 			case "rotate":
 				var hash []byte
-				if err := db.QueryRowContext(ctx, "SELECT key_hash FROM external_api_clients WHERE id=$1", item.ID).Scan(&hash); err != nil || !slices.Equal(hash, newHash[:]) || stored.KeyPrefix != "fixture-replacement" {
+				if err := db.QueryRowContext(ctx, "SELECT key_hash FROM external_api_clients WHERE id=$1", item.ID).Scan(&hash); err != nil || !slices.Equal(hash, newHash[:]) || stored.KeyPrefix != newPrefix {
 					t.Fatal("committed rotation missing")
 				}
 			case "revoke":
