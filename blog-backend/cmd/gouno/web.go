@@ -411,14 +411,14 @@ func newApplication(ctx context.Context, cfg applicationConfig) {
 			externalLimiter = limiter
 		}
 	}
-	externalCtrl = externalcontroller.New(externalservice.New(
-		externalrepository.New(cfg.DB), toolRegistry, externalLimiter, cfg.Logger,
-	))
-
 	verifier := gounoAuth.NewVerifier(cfg.JWKSURL)
 	accessService := access.NewService(cfg.DB, access.Bootstrap{
 		Issuer: os.Getenv("BLOG_BOOTSTRAP_OWNER_ISSUER"), Subject: os.Getenv("BLOG_BOOTSTRAP_OWNER_SUBJECT"),
 	})
+	externalRepo := externalrepository.New(cfg.DB)
+	externalSvc := externalservice.New(externalRepo, toolRegistry, externalLimiter, cfg.Logger)
+	externalManagement := externalservice.NewManagementTransactions(externalSvc, externalRepo, transactor, accessService)
+	externalCtrl = externalcontroller.New(externalSvc, externalManagement)
 	router.RegisterWebRouterWithOptions(cfg.Engine, router.WebRouterOptions{
 		DB: cfg.DB, AuthOptions: cfg.AuthOptions, RedisDSN: cfg.Global.RedisConfig.DSN,
 		VisitorSecret: visitorSecret, MediaDir: mediaDir, MediaStore: mediaStore,

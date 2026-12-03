@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/rushairer/blog-backend/internal/access"
+	"github.com/rushairer/blog-backend/middleware"
 	externaldomain "github.com/rushairer/blog-backend/internal/externalcapability/domain"
 	externalservice "github.com/rushairer/blog-backend/internal/externalcapability/service"
 	"github.com/rushairer/blog-backend/internal/tool"
@@ -50,12 +52,20 @@ func (s adminResponseContractService) ListAudits(context.Context, int64, int) ([
 	}}, nil
 }
 
-func (s adminResponseContractService) CreateClient(context.Context, string, []string, bool, int, *time.Time, *int64) (*externaldomain.CreatedClient, error) {
+func (s adminResponseContractService) CreateClient(context.Context, access.SecurityAudit, string, []string, bool, int, *time.Time) (*externaldomain.CreatedClient, error) {
 	return s.created, s.err
 }
 
-func (s adminResponseContractService) RotateClientKey(context.Context, int64) (*externaldomain.CreatedClient, error) {
+func (s adminResponseContractService) RotateClientKey(context.Context, access.SecurityAudit, int64) (*externaldomain.CreatedClient, error) {
 	return s.created, s.err
+}
+
+func (s adminResponseContractService) UpdateClient(context.Context, access.SecurityAudit, int64, string, []string, bool, int, *time.Time) (*externaldomain.Client, error) {
+	return s.client, s.err
+}
+
+func (s adminResponseContractService) RevokeClient(context.Context, access.SecurityAudit, int64) error {
+	return s.err
 }
 
 // Exercise the actual management handlers, not the BFF authorization chain.
@@ -134,14 +144,19 @@ func TestExternalAdminSuccessResponseOpenAPIContract(t *testing.T) {
 		{name: "audits", method: "GET", path: root+"/audits", schema: "ExternalInvocationAuditListResponse", status: 200, noStore: true, hasID: true},
 		{name: "empty audits", method: "GET", path: root+"/audits", schema: "ExternalInvocationAuditListResponse", status: 200, noStore: true, empty: true},
 		{name: "create partial failure", method: "POST", path: root+"/clients", body: "{\"name\":\"fixture\"}", status: 500, failure: errors.New("private-storage-fixture")},
+		{name: "create uncertain commit", method: "POST", path: root+"/clients", body: "{\"name\":\"fixture\"}", status: 500, failure: errors.Join(externalservice.ErrManagementCommitUncertain, externalservice.ErrInvalid, errors.New("private-storage-fixture"))},
 		{name: "rotate partial failure", method: "POST", path: root+"/clients/{id}/rotate", status: 404, failure: errors.Join(externalservice.ErrNotFound, errors.New("private-storage-fixture"))},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ctrl := New(adminResponseContractService{fakeCapabilityService: fake, empty: tc.empty, err: tc.failure})
+			service := adminResponseContractService{fakeCapabilityService: fake, empty: tc.empty, err: tc.failure}
+			ctrl := New(service, service)
 			router := gin.New()
 			group := router.Group("/api"+root)
-			group.Use(func(c *gin.Context) { c.Set("blog_principal_id", creator); c.Next() })
+			group.Use(func(c *gin.Context) {
+				c.Set(middleware.BlogAccessContextKey, access.Snapshot{Principal: access.Principal{ID: creator}})
+				c.Next()
+			})
 			group.GET("/capabilities", ctrl.ListExternalCapabilities)
 			group.GET("/clients", ctrl.ListClients)
 			group.POST("/clients", ctrl.CreateClient)
@@ -167,6 +182,12 @@ func TestExternalAdminSuccessResponseOpenAPIContract(t *testing.T) {
 			}
 			if tc.failure != nil {
 				wantMessage := "\"external capability operation failed\""
+				if errors.Is(tc.failure, externalservice.ErrManagementCommitUncertain) {
+					wantMessage = "\"external capability operation outcome unconfirmed; verify state before retrying\""
+					if rec.Header().Get("Cache-Control") != "no-store" {
+						t.Fatal("uncertain outcome must not be cached")
+					}
+				}
 				if tc.status == http.StatusNotFound {
 					wantMessage = "\"external API client not found\""
 				}

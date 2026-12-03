@@ -65,7 +65,7 @@ func TestRegisterWebRouterDoesNotConflictOnPostWildcards(t *testing.T) {
 		AnalyticsSvc:      analyticsservice.New(analyticsrepository.New(nil)),
 		RecommendationSvc: recommendationservice.New(recommendationrepository.New(nil)),
 		PostVersionSvc:    postversionservice.New(postversionrepository.New(nil), routerPostVersionRestorer{}),
-		ExternalCtrl:      externalcontroller.New(nil), // Registration only; do not dispatch its service.
+		ExternalCtrl:      externalcontroller.New(nil, nil), // Registration only; do not dispatch its service.
 		Verifier:          auth.NewVerifier("http://127.0.0.1:1/jwks"), AccessService: access.NewService(nil, access.Bootstrap{}),
 	})
 

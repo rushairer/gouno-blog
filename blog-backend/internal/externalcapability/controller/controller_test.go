@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/rushairer/blog-backend/internal/access"
+	"github.com/rushairer/blog-backend/middleware"
 	externaldomain "github.com/rushairer/blog-backend/internal/externalcapability/domain"
 	externalservice "github.com/rushairer/blog-backend/internal/externalcapability/service"
 	"github.com/rushairer/blog-backend/internal/tool"
@@ -35,7 +37,7 @@ func (s *fakeCapabilityService) ExternalCatalog() []tool.CatalogItem {
 func (s *fakeCapabilityService) CatalogForClient(*externaldomain.Client) []tool.CatalogItem {
 	return []tool.CatalogItem{{Name: "content.list_published_posts"}}
 }
-func (s *fakeCapabilityService) CreateClient(context.Context, string, []string, bool, int, *time.Time, *int64) (*externaldomain.CreatedClient, error) {
+func (s *fakeCapabilityService) CreateClient(context.Context, access.SecurityAudit, string, []string, bool, int, *time.Time) (*externaldomain.CreatedClient, error) {
 	return s.created, nil
 }
 func (s *fakeCapabilityService) ListClients(context.Context) ([]externaldomain.Client, error) {
@@ -44,13 +46,13 @@ func (s *fakeCapabilityService) ListClients(context.Context) ([]externaldomain.C
 func (s *fakeCapabilityService) ListAudits(context.Context, int64, int) ([]externaldomain.InvocationAudit, error) {
 	return []externaldomain.InvocationAudit{{ID: 1, ClientID: s.client.ID, Capability: "content.list_published_posts", Result: "success"}}, nil
 }
-func (s *fakeCapabilityService) UpdateClient(context.Context, int64, string, []string, bool, int, *time.Time) (*externaldomain.Client, error) {
+func (s *fakeCapabilityService) UpdateClient(context.Context, access.SecurityAudit, int64, string, []string, bool, int, *time.Time) (*externaldomain.Client, error) {
 	return s.client, nil
 }
-func (s *fakeCapabilityService) RotateClientKey(context.Context, int64) (*externaldomain.CreatedClient, error) {
+func (s *fakeCapabilityService) RotateClientKey(context.Context, access.SecurityAudit, int64) (*externaldomain.CreatedClient, error) {
 	return s.created, nil
 }
-func (s *fakeCapabilityService) RevokeClient(context.Context, int64) error {
+func (s *fakeCapabilityService) RevokeClient(context.Context, access.SecurityAudit, int64) error {
 	return nil
 }
 func (s *fakeCapabilityService) Authenticate(_ context.Context, key string) (*externaldomain.Client, error) {
@@ -76,6 +78,12 @@ func (s *fakeCapabilityService) RecordRateLimited(context.Context, *externaldoma
 func (s *fakeCapabilityService) Invoke(_ context.Context, _ *externaldomain.Client, name string, arguments json.RawMessage, _, _ string) (json.RawMessage, error) {
 	s.invoked = name + ":" + string(arguments)
 	return json.RawMessage(`{"ok":true}`), s.invokeErr
+}
+
+func setFixtureAccess(c *gin.Context, id int64) {
+	var snapshot access.Snapshot
+	snapshot.Principal.ID = id
+	c.Set(middleware.BlogAccessContextKey, snapshot)
 }
 
 func TestExternalBearerBoundaryAndInvocation(t *testing.T) {
@@ -179,10 +187,10 @@ func TestAdminCreateReturnsSecretWithNoStore(t *testing.T) {
 			APIKey: "gouno_live_secret-once",
 		},
 	}
-	ctrl := New(service)
+	ctrl := New(service, service)
 	router := gin.New()
 	router.POST("/admin/clients", func(c *gin.Context) {
-		c.Set("blog_principal_id", int64(9))
+		setFixtureAccess(c, 9)
 		ctrl.CreateClient(c)
 	})
 
