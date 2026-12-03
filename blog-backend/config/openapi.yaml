@@ -1903,9 +1903,7 @@ components:
         code: {type: integer, enum: [500]}
         message:
           type: string
-          enum:
-            - external capability operation failed
-            - external capability operation outcome unconfirmed; verify state before retrying
+          description: The management handler returns either "external capability operation failed" or "external capability operation outcome unconfirmed; verify state before retrying". Shared request recovery can also return a generic internal server error.
     ExternalCapability:
       type: object
       required: [name, description, parameters, surfaces, risk_level]
