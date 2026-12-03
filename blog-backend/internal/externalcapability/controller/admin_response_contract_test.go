@@ -143,9 +143,15 @@ func TestExternalAdminSuccessResponseOpenAPIContract(t *testing.T) {
 		{name: "revoke", method: "DELETE", path: root+"/clients/{id}", schema: "ExternalAPIClientRevokedResponse", status: 200},
 		{name: "audits", method: "GET", path: root+"/audits", schema: "ExternalInvocationAuditListResponse", status: 200, noStore: true, hasID: true},
 		{name: "empty audits", method: "GET", path: root+"/audits", schema: "ExternalInvocationAuditListResponse", status: 200, noStore: true, empty: true},
-		{name: "create partial failure", method: "POST", path: root+"/clients", body: "{\"name\":\"fixture\"}", status: 500, failure: errors.New("private-storage-fixture")},
-		{name: "create uncertain commit", method: "POST", path: root+"/clients", body: "{\"name\":\"fixture\"}", status: 500, failure: errors.Join(externalservice.ErrManagementCommitUncertain, externalservice.ErrInvalid, errors.New("private-storage-fixture"))},
-		{name: "rotate partial failure", method: "POST", path: root+"/clients/{id}/rotate", status: 404, failure: errors.Join(externalservice.ErrNotFound, errors.New("private-storage-fixture"))},
+		{name: "create partial failure", method: "POST", path: root+"/clients", body: "{\"name\":\"fixture\"}", schema: "ExternalManagementFailureResponse", status: 500, failure: errors.New("private-storage-fixture")},
+		{name: "create uncertain commit", method: "POST", path: root+"/clients", body: "{\"name\":\"fixture\"}", schema: "ExternalManagementFailureResponse", status: 500, noStore: true, failure: errors.Join(externalservice.ErrManagementCommitUncertain, externalservice.ErrInvalid, errors.New("private-storage-fixture"))},
+		{name: "update partial failure", method: "PUT", path: root+"/clients/{id}", body: "{\"name\":\"fixture\",\"enabled\":true}", schema: "ExternalManagementFailureResponse", status: 500, failure: errors.New("private-storage-fixture")},
+		{name: "update uncertain commit", method: "PUT", path: root+"/clients/{id}", body: "{\"name\":\"fixture\",\"enabled\":true}", schema: "ExternalManagementFailureResponse", status: 500, noStore: true, failure: errors.Join(externalservice.ErrManagementCommitUncertain, externalservice.ErrInvalid, errors.New("private-storage-fixture"))},
+		{name: "rotate partial failure", method: "POST", path: root+"/clients/{id}/rotate", schema: "ExternalManagementFailureResponse", status: 500, failure: errors.New("private-storage-fixture")},
+		{name: "rotate uncertain commit", method: "POST", path: root+"/clients/{id}/rotate", schema: "ExternalManagementFailureResponse", status: 500, noStore: true, failure: errors.Join(externalservice.ErrManagementCommitUncertain, externalservice.ErrInvalid, errors.New("private-storage-fixture"))},
+		{name: "revoke partial failure", method: "DELETE", path: root+"/clients/{id}", schema: "ExternalManagementFailureResponse", status: 500, failure: errors.New("private-storage-fixture")},
+		{name: "revoke uncertain commit", method: "DELETE", path: root+"/clients/{id}", schema: "ExternalManagementFailureResponse", status: 500, noStore: true, failure: errors.Join(externalservice.ErrManagementCommitUncertain, externalservice.ErrInvalid, errors.New("private-storage-fixture"))},
+		{name: "rotate not found", method: "POST", path: root+"/clients/{id}/rotate", schema: "ExternalCapabilityErrorResponse", status: 404, failure: errors.Join(externalservice.ErrNotFound, errors.New("private-storage-fixture"))},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -184,8 +190,8 @@ func TestExternalAdminSuccessResponseOpenAPIContract(t *testing.T) {
 				wantMessage := "\"external capability operation failed\""
 				if errors.Is(tc.failure, externalservice.ErrManagementCommitUncertain) {
 					wantMessage = "\"external capability operation outcome unconfirmed; verify state before retrying\""
-					if rec.Header().Get("Cache-Control") != "no-store" {
-						t.Fatal("uncertain outcome must not be cached")
+					if rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("Retry-After") != "" {
+						t.Fatal("uncertain outcome must not be cached or invite automatic retry")
 					}
 				}
 				if tc.status == http.StatusNotFound {
@@ -195,7 +201,6 @@ func TestExternalAdminSuccessResponseOpenAPIContract(t *testing.T) {
 					string(envelope["message"]) != wantMessage {
 					t.Fatal("failure response exposed data or changed its fixed diagnostic")
 				}
-				return
 			}
 			doc := spec.Paths[tc.path][strings.ToLower(tc.method)].Responses[strconv.Itoa(tc.status)]
 			ref := doc.Content["application/json"].Schema.Ref
@@ -242,6 +247,9 @@ func TestExternalAdminSuccessResponseOpenAPIContract(t *testing.T) {
 			}
 			if err := compiled.Validate(body); err != nil {
 				t.Fatal(err)
+			}
+			if tc.failure != nil {
+				return
 			}
 			if string(envelope["code"]) != "200" || string(envelope["message"]) != "\"success\"" {
 				t.Fatal("existing success envelope changed")
