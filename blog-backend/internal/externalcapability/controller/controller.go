@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/rushairer/blog-backend/internal/access"
 	externaldomain "github.com/rushairer/blog-backend/internal/externalcapability/domain"
 	externalservice "github.com/rushairer/blog-backend/internal/externalcapability/service"
 	"github.com/rushairer/blog-backend/internal/tool"
@@ -24,12 +25,8 @@ const externalClientContextKey = "external_api_client"
 type CapabilityService interface {
 	ExternalCatalog() []tool.CatalogItem
 	CatalogForClient(*externaldomain.Client) []tool.CatalogItem
-	CreateClient(context.Context, string, []string, bool, int, *time.Time, *int64) (*externaldomain.CreatedClient, error)
 	ListClients(context.Context) ([]externaldomain.Client, error)
 	ListAudits(context.Context, int64, int) ([]externaldomain.InvocationAudit, error)
-	UpdateClient(context.Context, int64, string, []string, bool, int, *time.Time) (*externaldomain.Client, error)
-	RotateClientKey(context.Context, int64) (*externaldomain.CreatedClient, error)
-	RevokeClient(context.Context, int64) error
 	Authenticate(context.Context, string) (*externaldomain.Client, error)
 	AllowAuthenticationAttempt(context.Context, string) error
 	AllowAuthenticationFailure(context.Context, string) error
@@ -38,12 +35,41 @@ type CapabilityService interface {
 	Invoke(context.Context, *externaldomain.Client, string, json.RawMessage, string, string) (json.RawMessage, error)
 }
 
-type Controller struct {
-	service CapabilityService
+type ManagementService interface {
+	CreateClient(context.Context, access.SecurityAudit, string, []string, bool, int, *time.Time) (*externaldomain.CreatedClient, error)
+	UpdateClient(context.Context, access.SecurityAudit, int64, string, []string, bool, int, *time.Time) (*externaldomain.Client, error)
+	RotateClientKey(context.Context, access.SecurityAudit, int64) (*externaldomain.CreatedClient, error)
+	RevokeClient(context.Context, access.SecurityAudit, int64) error
 }
 
-func New(service CapabilityService) *Controller {
-	return &Controller{service: service}
+type Controller struct {
+	service CapabilityService
+	management ManagementService
+}
+
+func New(service CapabilityService, management ...ManagementService) *Controller {
+	var writes ManagementService
+	if len(management) > 0 {
+		writes = management[0]
+	}
+	return &Controller{service: service, management: writes}
+}
+
+func (ctrl *Controller) managementAudit(c *gin.Context) (access.SecurityAudit, bool) {
+	audit, ok := middleware.CurrentSecurityAudit(c)
+	if !ok || ctrl.management == nil {
+		writeError(c, externalservice.ErrAuditUnavailable)
+		return access.SecurityAudit{}, false
+	}
+	return audit, true
+}
+
+// An unacknowledged commit is not proof of rollback. Its success audit may
+// already exist, so do not append a contradictory post-handler failure row.
+func finishManagement(c *gin.Context, err error) {
+	if err == nil || errors.Is(err, externalservice.ErrManagementCommitUncertain) {
+		middleware.MarkExternalManagementAuditHandled(c)
+	}
 }
 
 type createClientRequest struct {
@@ -152,24 +178,19 @@ func (ctrl *Controller) CreateClient(c *gin.Context) {
 		writeRequestBindingError(c, err)
 		return
 	}
-	var principalID *int64
-	if raw, ok := c.Get("blog_principal_id"); ok {
-		switch value := raw.(type) {
-		case int64:
-			principalID = &value
-		case int:
-			parsed := int64(value)
-			principalID = &parsed
-		}
+	audit, ok := ctrl.managementAudit(c)
+	if !ok {
+		return
 	}
 	enabled := true
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
-	created, err := ctrl.service.CreateClient(
-		c.Request.Context(), req.Name, req.Capabilities,
-		enabled, req.RateLimitPerMinute, req.ExpiresAt, principalID,
+	created, err := ctrl.management.CreateClient(
+		c.Request.Context(), audit, req.Name, req.Capabilities,
+		enabled, req.RateLimitPerMinute, req.ExpiresAt,
 	)
+	finishManagement(c, err)
 	if err != nil {
 		writeError(c, err)
 		return
@@ -192,10 +213,15 @@ func (ctrl *Controller) UpdateClient(c *gin.Context) {
 		writeError(c, externalservice.ErrInvalid)
 		return
 	}
-	item, err := ctrl.service.UpdateClient(
-		c.Request.Context(), id, req.Name, req.Capabilities,
+	audit, ok := ctrl.managementAudit(c)
+	if !ok {
+		return
+	}
+	item, err := ctrl.management.UpdateClient(
+		c.Request.Context(), audit, id, req.Name, req.Capabilities,
 		*req.Enabled, req.RateLimitPerMinute, req.ExpiresAt,
 	)
+	finishManagement(c, err)
 	if err != nil {
 		writeError(c, err)
 		return
@@ -208,7 +234,12 @@ func (ctrl *Controller) RotateClientKey(c *gin.Context) {
 	if !ok {
 		return
 	}
-	item, err := ctrl.service.RotateClientKey(c.Request.Context(), id)
+	audit, ok := ctrl.managementAudit(c)
+	if !ok {
+		return
+	}
+	item, err := ctrl.management.RotateClientKey(c.Request.Context(), audit, id)
+	finishManagement(c, err)
 	if err != nil {
 		writeError(c, err)
 		return
@@ -222,7 +253,13 @@ func (ctrl *Controller) RevokeClient(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := ctrl.service.RevokeClient(c.Request.Context(), id); err != nil {
+	audit, ok := ctrl.managementAudit(c)
+	if !ok {
+		return
+	}
+	err := ctrl.management.RevokeClient(c.Request.Context(), audit, id)
+	finishManagement(c, err)
+	if err != nil {
 		writeError(c, err)
 		return
 	}
@@ -354,6 +391,9 @@ func currentClient(c *gin.Context) (*externaldomain.Client, bool) {
 
 func writeError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, externalservice.ErrManagementCommitUncertain):
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusInternalServerError, gouno.NewErrorResponse(http.StatusInternalServerError, "external capability operation outcome unconfirmed; verify state before retrying"))
 	case errors.Is(err, externalservice.ErrAuditUnavailable):
 		c.JSON(http.StatusInternalServerError, gouno.NewErrorResponse(http.StatusInternalServerError, "external capability operation failed"))
 	case errors.Is(err, externalservice.ErrInvalid):
