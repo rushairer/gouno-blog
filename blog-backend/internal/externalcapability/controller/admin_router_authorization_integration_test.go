@@ -2,9 +2,9 @@ package controller_test
 
 import (
 	"context"
-	"errors"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -58,11 +58,11 @@ func (adminRouteRestorer) RestoreVersion(context.Context, int64, int64, int64) (
 // middleware. Denied requests must never call any of these methods.
 type adminRouteProbe struct {
 	externalcontroller.CapabilityService
-	management *externalservice.ManagementTransactions
-	calls []string
-	actor int64
-	clientID int64
-	failCreate bool
+	management     *externalservice.ManagementTransactions
+	calls          []string
+	actor          int64
+	clientID       int64
+	failCreate     bool
 	uncertainRotate bool
 }
 
@@ -102,7 +102,7 @@ func (s *adminRouteProbe) UpdateClient(ctx context.Context, audit access.Securit
 func (s *adminRouteProbe) RotateClientKey(ctx context.Context, audit access.SecurityAudit, id int64) (*externaldomain.CreatedClient, error) {
 	s.calls = append(s.calls, "rotate")
 	if s.uncertainRotate {
-		return nil, errors.Join(externalservice.ErrManagementCommitUncertain, errors.New("private-fixture"))
+		return nil, errors.Join(externalservice.ErrManagementCommitUncertain, externalservice.ErrInvalid, errors.New("private-fixture"))
 	}
 	return s.management.RotateClientKey(ctx, audit, id)
 }
@@ -284,6 +284,7 @@ func TestExternalAdminRouterAuthorizationIntegration(t *testing.T) {
 		if total != want || matching != want {
 			t.Fatalf("%s audit counts total=%d matching=%d want=%d", op.name, total, matching, want)
 		}
+	}
 
 	// A definitive management failure must retain a separate failed-operation
 	// audit because the transaction coordinator has established no commit.
@@ -336,6 +337,5 @@ func TestExternalAdminRouterAuthorizationIntegration(t *testing.T) {
 	}
 	if rotateTotal != 1 || rotateFailures != 0 {
 		t.Fatalf("uncertain commit audit total=%d failed=%d want total=1 failed=0", rotateTotal, rotateFailures)
-	}
 	}
 }
