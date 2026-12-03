@@ -160,6 +160,62 @@ func AuditExternalCapabilityChanges(service *access.Service) gin.HandlerFunc {
 	return auditSensitiveChanges(service.RecordSecurityAudit, true)
 }
 
+const externalManagementAuditHandledKey = "external_management_audit_handled"
+
+// MarkExternalManagementAuditHandled prevents duplicate or contradictory
+// post-handler evidence after an acknowledged or unconfirmed commit.
+func MarkExternalManagementAuditHandled(c *gin.Context) {
+	c.Set(externalManagementAuditHandledKey, true)
+}
+
+// CurrentSecurityAudit projects only trusted BFF and Blog-local Access
+// context; callers must retain the existing authorization middleware.
+func CurrentSecurityAudit(c *gin.Context) (access.SecurityAudit, bool) {
+	snapshot, ok := CurrentBlogAccess(c)
+	if !ok || snapshot.Principal.ID <= 0 {
+		return access.SecurityAudit{}, false
+	}
+	claims, _ := c.Get("claims")
+	jwtClaims, _ := claims.(jwt.MapClaims)
+	acr, _ := jwtClaims["acr"].(string)
+	amr := make([]string, 0)
+	switch values := jwtClaims["amr"].(type) {
+	case []string:
+		amr = append(amr, values...)
+	case []any:
+		for _, value := range values {
+			if text, ok := value.(string); ok {
+				amr = append(amr, text)
+			}
+		}
+	}
+	var authTime *time.Time
+	switch value := jwtClaims["auth_time"].(type) {
+	case float64:
+		parsed := time.Unix(int64(value), 0)
+		authTime = &parsed
+	case int64:
+		parsed := time.Unix(value, 0)
+		authTime = &parsed
+	case int:
+		parsed := time.Unix(int64(value), 0)
+		authTime = &parsed
+	}
+	sessionDigest := ""
+	if raw, exists := c.Get("blog_bff_session_id"); exists {
+		if handle, ok := raw.(string); ok && handle != "" {
+			sum := sha256.Sum256([]byte(handle))
+			sessionDigest = hex.EncodeToString(sum[:])
+		}
+	}
+	requestID, _ := c.Get("request_id")
+	requestIDText, _ := requestID.(string)
+	return access.SecurityAudit{
+		ActorPrincipalID: snapshot.Principal.ID, Action: c.Request.Method + " " + c.FullPath(),
+		SessionID: sessionDigest, RequestID: requestIDText, SourceIP: c.ClientIP(), ACR: acr, AMR: amr, AuthTime: authTime,
+	}, true
+}
+
 func auditSensitiveChanges(record func(context.Context, access.SecurityAudit) error, independent bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead || c.Request.Method == http.MethodOptions {
@@ -167,59 +223,25 @@ func auditSensitiveChanges(record func(context.Context, access.SecurityAudit) er
 			return
 		}
 		c.Next()
-		snapshot, ok := CurrentBlogAccess(c)
-		if !ok || snapshot.Principal.ID <= 0 || record == nil {
+		if independent && c.GetBool(externalManagementAuditHandledKey) {
 			return
 		}
-		claims, _ := c.Get("claims")
-		jwtClaims, _ := claims.(jwt.MapClaims)
-		acr, _ := jwtClaims["acr"].(string)
-		amr := make([]string, 0)
-		switch values := jwtClaims["amr"].(type) {
-		case []string:
-			amr = append(amr, values...)
-		case []any:
-			for _, value := range values {
-				if text, ok := value.(string); ok {
-					amr = append(amr, text)
-				}
-			}
+		audit, ok := CurrentSecurityAudit(c)
+		if !ok || record == nil {
+			return
 		}
-		var authTime *time.Time
-		switch value := jwtClaims["auth_time"].(type) {
-		case float64:
-			parsed := time.Unix(int64(value), 0)
-			authTime = &parsed
-		case int64:
-			parsed := time.Unix(value, 0)
-			authTime = &parsed
-		case int:
-			parsed := time.Unix(int64(value), 0)
-			authTime = &parsed
-		}
-		sessionDigest := ""
-		if raw, exists := c.Get("blog_bff_session_id"); exists {
-			if handle, ok := raw.(string); ok && handle != "" {
-				sum := sha256.Sum256([]byte(handle))
-				sessionDigest = hex.EncodeToString(sum[:])
-			}
-		}
-		requestID, _ := c.Get("request_id")
-		requestIDText, _ := requestID.(string)
 		result := "success"
 		if c.Writer.Status() >= http.StatusBadRequest {
 			result = "failed"
 		}
+		audit.Result = result
 		ctx := c.Request.Context()
 		if independent {
 			auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 			defer cancel()
 			ctx = auditCtx
 		}
-		err := record(ctx, access.SecurityAudit{
-			ActorPrincipalID: snapshot.Principal.ID, Action: c.Request.Method + " " + c.FullPath(), Result: result,
-			SessionID: sessionDigest, RequestID: requestIDText, SourceIP: c.ClientIP(), ACR: acr, AMR: amr, AuthTime: authTime,
-		})
+		err := record(ctx, audit)
 		if independent && err != nil {
 			// Never log the cause, request metadata, credentials or response body.
 			recoveryLogger(c).Error("external capability management audit write failed")
