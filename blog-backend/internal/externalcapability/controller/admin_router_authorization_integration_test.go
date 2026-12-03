@@ -2,6 +2,7 @@ package controller_test
 
 import (
 	"context"
+	"errors"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -61,6 +62,8 @@ type adminRouteProbe struct {
 	calls []string
 	actor int64
 	clientID int64
+	failCreate bool
+	uncertainRotate bool
 }
 
 func (s *adminRouteProbe) ExternalCatalog() []tool.CatalogItem {
@@ -81,6 +84,9 @@ func (s *adminRouteProbe) ListAudits(context.Context, int64, int) ([]externaldom
 func (s *adminRouteProbe) CreateClient(ctx context.Context, audit access.SecurityAudit, name string, capabilities []string, enabled bool, limit int, expires *time.Time) (*externaldomain.CreatedClient, error) {
 	s.calls = append(s.calls, "create")
 	s.actor = audit.ActorPrincipalID
+	if s.failCreate {
+		return nil, externalservice.ErrInvalid
+	}
 	item, err := s.management.CreateClient(ctx, audit, name, capabilities, enabled, limit, expires)
 	if err == nil {
 		s.clientID = item.Client.ID
@@ -95,6 +101,9 @@ func (s *adminRouteProbe) UpdateClient(ctx context.Context, audit access.Securit
 
 func (s *adminRouteProbe) RotateClientKey(ctx context.Context, audit access.SecurityAudit, id int64) (*externaldomain.CreatedClient, error) {
 	s.calls = append(s.calls, "rotate")
+	if s.uncertainRotate {
+		return nil, errors.Join(externalservice.ErrManagementCommitUncertain, errors.New("private-fixture"))
+	}
 	return s.management.RotateClientKey(ctx, audit, id)
 }
 
@@ -275,5 +284,58 @@ func TestExternalAdminRouterAuthorizationIntegration(t *testing.T) {
 		if total != want || matching != want {
 			t.Fatalf("%s audit counts total=%d matching=%d want=%d", op.name, total, matching, want)
 		}
+
+	// A definitive management failure must retain a separate failed-operation
+	// audit because the transaction coordinator has established no commit.
+	probe.failCreate = true
+	claims = jwt.MapClaims{
+		"iss": issuer, "sub": admin, "roles": []any{"admin"},
+		"acr": "urn:gouno:aal2", "amr": []string{"totp"}, "auth_time": time.Now().Unix(),
+	}
+	failedCreate := httptest.NewRequest(http.MethodPost, root+"/clients", strings.NewReader("{\"name\":\"fixture\"}"))
+	failedCreate.Header.Set("Authorization", "Bearer synthetic-machine-fixture")
+	failedCreate.AddCookie(&http.Cookie{Name: middleware.BlogCSRFCookie, Value: "fixture-csrf"})
+	failedCreate.Header.Set("X-CSRF-Token", "fixture-csrf")
+	failedCreateResponse := httptest.NewRecorder()
+	engine.ServeHTTP(failedCreateResponse, failedCreate)
+	if failedCreateResponse.Code != http.StatusBadRequest {
+		t.Fatalf("definitive create failure status=%d body=%s", failedCreateResponse.Code, failedCreateResponse.Body.String())
+	}
+	var failedCreateAudits int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM blog_authorization_audits
+		WHERE actor_principal_id=$1 AND action=$2 AND result='failed' AND session_id=$3`,
+		adminID, "POST "+root+"/clients", hex.EncodeToString(sum[:])).Scan(&failedCreateAudits); err != nil {
+		t.Fatal(err)
+	}
+	if failedCreateAudits != 1 {
+		t.Fatalf("definitive failure audit count=%d want=1", failedCreateAudits)
+	}
+	probe.failCreate = false
+
+	// An unconfirmed commit must not be followed by a contradictory failure
+	// audit. The typed error deliberately wraps another class to test priority.
+	probe.uncertainRotate = true
+	uncertainRotate := httptest.NewRequest(http.MethodPost, fmt.Sprintf("%s/clients/%d/rotate", root, probe.clientID), nil)
+	uncertainRotate.Header.Set("Authorization", "Bearer synthetic-machine-fixture")
+	uncertainRotate.AddCookie(&http.Cookie{Name: middleware.BlogCSRFCookie, Value: "fixture-csrf"})
+	uncertainRotate.Header.Set("X-CSRF-Token", "fixture-csrf")
+	uncertainRotateResponse := httptest.NewRecorder()
+	engine.ServeHTTP(uncertainRotateResponse, uncertainRotate)
+	if uncertainRotateResponse.Code != http.StatusInternalServerError ||
+		uncertainRotateResponse.Header().Get("Cache-Control") != "no-store" ||
+		!strings.Contains(uncertainRotateResponse.Body.String(), "outcome unconfirmed; verify state before retrying") ||
+		strings.Contains(uncertainRotateResponse.Body.String(), "private-fixture") ||
+		strings.Contains(uncertainRotateResponse.Body.String(), "api_key") {
+		t.Fatalf("uncertain commit response was unsafe: status=%d body=%s", uncertainRotateResponse.Code, uncertainRotateResponse.Body.String())
+	}
+	var rotateTotal, rotateFailures int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(*) FILTER (WHERE result='failed')
+		FROM blog_authorization_audits WHERE actor_principal_id=$1 AND action=$2 AND session_id=$3`,
+		adminID, "POST "+root+"/clients/:id/rotate", hex.EncodeToString(sum[:])).Scan(&rotateTotal, &rotateFailures); err != nil {
+		t.Fatal(err)
+	}
+	if rotateTotal != 1 || rotateFailures != 0 {
+		t.Fatalf("uncertain commit audit total=%d failed=%d want total=1 failed=0", rotateTotal, rotateFailures)
+	}
 	}
 }
