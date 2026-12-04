@@ -1570,7 +1570,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
         '403':
-          description: Blog-local permission, AAL2, recent MFA, or CSRF requirement is not satisfied.
+          description: Blog-local permission, AAL2, recent MFA, CSRF, or requested capability availability requirement is not satisfied.
           content:
             application/json:
               schema:
@@ -1647,8 +1647,6 @@ paths:
                 $ref: '#/components/schemas/ExternalAPICreatedClientResponse'
         '400':
           description: Invalid expiry or rate limit.
-        '403':
-          description: Requested capability is not externally available or is not read-only.
         '413':
           description: JSON request exceeds the 2 MiB limit.
         '500':
