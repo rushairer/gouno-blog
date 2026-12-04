@@ -3,6 +3,9 @@ package controller_test
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
+	"os"
+	"strconv"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -254,6 +257,9 @@ func TestExternalAdminRouterAuthorizationIntegration(t *testing.T) {
 							strings.Contains(rec.Body.String(), "fixture-response-only") {
 							t.Fatal("denied request reached the business port or changed the error contract")
 						}
+						if tc.want == http.StatusUnauthorized || tc.want == http.StatusForbidden {
+							assertExternalAdminErrorOpenAPIContract(t, op.method, root, op.template, tc.want, rec.Body.Bytes())
+						}
 						return
 					}
 					if len(probe.calls) != before+1 || probe.calls[before] != op.name {
@@ -337,5 +343,51 @@ func TestExternalAdminRouterAuthorizationIntegration(t *testing.T) {
 	}
 	if rotateTotal != 1 || rotateFailures != 0 {
 		t.Fatalf("uncertain commit audit total=%d failed=%d want total=1 failed=0", rotateTotal, rotateFailures)
+	}
+}
+
+
+func assertExternalAdminErrorOpenAPIContract(t *testing.T, method, root, routeTemplate string, status int, body []byte) {
+	t.Helper()
+	raw, err := os.ReadFile("../../../config/openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type response struct {
+		Content map[string]struct {
+			Schema struct {
+				Ref string `yaml:"$ref"`
+			} `yaml:"schema"`
+		} `yaml:"content"`
+	}
+	var spec struct {
+		Paths map[string]map[string]struct {
+			Responses map[string]response `yaml:"responses"`
+		} `yaml:"paths"`
+	}
+	if err := yaml.Unmarshal(raw, &spec); err != nil {
+		t.Fatalf("parse OpenAPI: %v", err)
+	}
+	path := strings.TrimPrefix(root, "/api") + strings.ReplaceAll(routeTemplate, ":id", "{id}")
+	operation, ok := spec.Paths[path][strings.ToLower(method)]
+	if !ok {
+		t.Fatalf("missing OpenAPI operation %s %s", method, path)
+	}
+	documented, ok := operation.Responses[strconv.Itoa(status)]
+	if !ok {
+		t.Fatalf("missing OpenAPI %d response for %s %s", status, method, path)
+	}
+	if got := documented.Content["application/json"].Schema.Ref; got != "#/components/schemas/ExternalCapabilityErrorResponse" {
+		t.Fatalf("unexpected OpenAPI %d response schema for %s %s: %q", status, method, path, got)
+	}
+	var envelope struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		t.Fatalf("decode actual %d response: %v", status, err)
+	}
+	if envelope.Code != status || strings.TrimSpace(envelope.Message) == "" {
+		t.Fatalf("actual %d response does not match shared error envelope: %#v", status, envelope)
 	}
 }
