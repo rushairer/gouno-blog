@@ -1563,6 +1563,18 @@ paths:
       security:
         - BlogSessionCookie: []
       responses:
+        '401':
+          description: Blog BFF session is missing or invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
+        '403':
+          description: Blog-local permission, AAL2, recent MFA, CSRF, or requested capability availability requirement is not satisfied.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
         '200':
           description: Read-only capabilities currently exposed on the external surface.
           headers:
@@ -1579,6 +1591,18 @@ paths:
       security:
         - BlogSessionCookie: []
       responses:
+        '401':
+          description: Blog BFF session is missing or invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
+        '403':
+          description: Blog-local permission, AAL2, recent MFA, or CSRF requirement is not satisfied.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
         '200':
           description: Client metadata. Raw API keys are never returned.
           headers:
@@ -1600,6 +1624,18 @@ paths:
             schema:
               $ref: '#/components/schemas/ExternalAPIClientCreateRequest'
       responses:
+        '401':
+          description: Blog BFF session is missing or invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
+        '403':
+          description: Blog-local permission, AAL2, recent MFA, or CSRF requirement is not satisfied.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
         '201':
           description: Client created and one-time API key returned. The existing success envelope code is 200 while the HTTP status is 201.
           headers:
@@ -1611,8 +1647,6 @@ paths:
                 $ref: '#/components/schemas/ExternalAPICreatedClientResponse'
         '400':
           description: Invalid expiry or rate limit.
-        '403':
-          description: Requested capability is not externally available or is not read-only.
         '413':
           description: JSON request exceeds the 2 MiB limit.
         '500':
@@ -1641,6 +1675,18 @@ paths:
             schema:
               $ref: '#/components/schemas/ExternalAPIClientUpdateRequest'
       responses:
+        '401':
+          description: Blog BFF session is missing or invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
+        '403':
+          description: Blog-local permission, AAL2, recent MFA, or CSRF requirement is not satisfied.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
         '200':
           description: Client policy updated.
           content:
@@ -1669,6 +1715,18 @@ paths:
       parameters:
         - $ref: '#/components/parameters/ResourceID'
       responses:
+        '401':
+          description: Blog BFF session is missing or invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
+        '403':
+          description: Blog-local permission, AAL2, recent MFA, or CSRF requirement is not satisfied.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
         '200':
           description: Client revoked.
           content:
@@ -1697,6 +1755,18 @@ paths:
       parameters:
         - $ref: '#/components/parameters/ResourceID'
       responses:
+        '401':
+          description: Blog BFF session is missing or invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
+        '403':
+          description: Blog-local permission, AAL2, recent MFA, or CSRF requirement is not satisfied.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
         '200':
           description: Key rotated and one-time replacement key returned.
           headers:
@@ -1744,6 +1814,18 @@ paths:
             maximum: 500
             default: 100
       responses:
+        '401':
+          description: Blog BFF session is missing or invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
+        '403':
+          description: Blog-local permission, AAL2, recent MFA, or CSRF requirement is not satisfied.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
         '200':
           description: Newest invocation audits, optionally filtered by client.
           headers:
