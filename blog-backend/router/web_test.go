@@ -196,6 +196,65 @@ func TestRegisterWebRouterDoesNotConflictOnPostWildcards(t *testing.T) {
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("health status=%d, want %d when database is unavailable", response.Code, http.StatusServiceUnavailable)
 	}
+	assertCoreRouteInventoryClassification(t, engine.Routes())
+}
+
+// Classify the routes registered by the core router configuration used above.
+// BFF, AI and Connector controllers are intentionally nil in this fixture;
+// their dynamically registered route sets are inventoried separately.
+func assertCoreRouteInventoryClassification(t *testing.T, routes gin.RoutesInfo) {
+	t.Helper()
+	counts := map[string]int{}
+	seen := make(map[string]bool, len(routes))
+	for _, route := range routes {
+		key := route.Method + " " + route.Path
+		if seen[key] {
+			t.Errorf("duplicate core route registration: %s", key)
+		}
+		seen[key] = true
+
+		class := ""
+		switch {
+		case strings.HasPrefix(route.Path, "/api/external/v1/"):
+			class = "external-machine"
+		case strings.HasPrefix(route.Path, "/api/admin/external-api/"):
+			class = "external-management"
+		case strings.HasPrefix(route.Path, "/api/me/"):
+			class = "member-session"
+		case strings.HasPrefix(route.Path, "/api/admin/"),
+			strings.HasSuffix(route.Path, "/comments/all"),
+			route.Method == http.MethodDelete && route.Path == "/api/comments/:id":
+			class = "staff-session"
+		case strings.HasPrefix(route.Path, "/api/"):
+			class = "public-blog"
+		case strings.HasPrefix(route.Path, "/media/"):
+			class = "media-static"
+		case route.Path == "/" || route.Path == "/healthz" ||
+			route.Path == "/feed.xml" || route.Path == "/rss" ||
+			route.Path == "/sitemap.xml" || route.Path == "/swagger" ||
+			route.Path == "/swagger/" || route.Path == "/swagger/openapi.yaml" ||
+			strings.HasPrefix(route.Path, "/test/"):
+			class = "operational"
+		default:
+			t.Errorf("unclassified core route: %s", key)
+		}
+		counts[class]++
+	}
+	for _, class := range []string{
+		"external-machine", "external-management", "member-session",
+		"staff-session", "public-blog", "media-static", "operational",
+	} {
+		if counts[class] == 0 {
+			t.Errorf("core route inventory has no %s routes: %#v", class, counts)
+		}
+	}
+	if counts["external-machine"] != 2 {
+		t.Errorf("external machine route count=%d, want 2", counts["external-machine"])
+	}
+	if counts["external-management"] != 7 {
+		t.Errorf("external management route count=%d, want 7", counts["external-management"])
+	}
+	t.Logf("core Gin route inventory: %#v (total=%d)", counts, len(routes))
 }
 
 // Compare actual Gin registrations, not a source regex, against the two
