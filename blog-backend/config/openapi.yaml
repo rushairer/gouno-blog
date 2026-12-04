@@ -1615,6 +1615,16 @@ paths:
           description: Requested capability is not externally available or is not read-only.
         '413':
           description: JSON request exceeds the 2 MiB limit.
+        '500':
+          description: Management operation failed, or its transaction commit acknowledgement is unconfirmed. On an unconfirmed outcome, verify persisted client state and authorization audit evidence before any new operation. Never automatically retry creation, update, rotation or revocation; a key that was not delivered cannot be recovered from storage.
+          headers:
+            Cache-Control:
+              description: Present as no-store for an unconfirmed commit outcome.
+              schema: {type: string, example: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalManagementFailureResponse'
 
   /admin/external-api/clients/{id}:
     put:
@@ -1641,6 +1651,16 @@ paths:
           description: Client not found or already revoked.
         '413':
           description: JSON request exceeds the 2 MiB limit.
+        '500':
+          description: Management operation failed, or its transaction commit acknowledgement is unconfirmed. On an unconfirmed outcome, verify persisted client state and authorization audit evidence before any new operation. Never automatically retry creation, update, rotation or revocation; a key that was not delivered cannot be recovered from storage.
+          headers:
+            Cache-Control:
+              description: Present as no-store for an unconfirmed commit outcome.
+              schema: {type: string, example: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalManagementFailureResponse'
     delete:
       summary: Revoke an external API client
       description: Requires recent MFA. Revocation is permanent; invocation audits are retained.
@@ -1657,6 +1677,16 @@ paths:
                 $ref: '#/components/schemas/ExternalAPIClientRevokedResponse'
         '404':
           description: Client not found or already revoked.
+        '500':
+          description: Management operation failed, or its transaction commit acknowledgement is unconfirmed. On an unconfirmed outcome, verify persisted client state and authorization audit evidence before any new operation. Never automatically retry creation, update, rotation or revocation; a key that was not delivered cannot be recovered from storage.
+          headers:
+            Cache-Control:
+              description: Present as no-store for an unconfirmed commit outcome.
+              schema: {type: string, example: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalManagementFailureResponse'
 
   /admin/external-api/clients/{id}/rotate:
     post:
@@ -1678,6 +1708,20 @@ paths:
                 $ref: '#/components/schemas/ExternalAPICreatedClientResponse'
         '404':
           description: Client not found or revoked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalCapabilityErrorResponse'
+        '500':
+          description: Management operation failed, or its transaction commit acknowledgement is unconfirmed. On an unconfirmed outcome, verify persisted client state and authorization audit evidence before any new operation. Never automatically retry creation, update, rotation or revocation; a key that was not delivered cannot be recovered from storage.
+          headers:
+            Cache-Control:
+              description: Present as no-store for an unconfirmed commit outcome.
+              schema: {type: string, example: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalManagementFailureResponse'
 
   /admin/external-api/audits:
     get:
@@ -1851,6 +1895,15 @@ components:
       example:
         code: 500
         message: external capability operation failed
+    ExternalManagementFailureResponse:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: {type: integer, enum: [500]}
+        message:
+          type: string
+          description: The management handler returns either "external capability operation failed" or "external capability operation outcome unconfirmed; verify state before retrying". Shared request recovery can also return a generic internal server error.
     ExternalCapability:
       type: object
       required: [name, description, parameters, surfaces, risk_level]
