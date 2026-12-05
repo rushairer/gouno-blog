@@ -196,6 +196,174 @@ func TestRegisterWebRouterDoesNotConflictOnPostWildcards(t *testing.T) {
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("health status=%d, want %d when database is unavailable", response.Code, http.StatusServiceUnavailable)
 	}
+	assertCoreRouteInventoryClassification(t, engine.Routes())
+}
+
+// coreRouteClass is an explicit method/path allowlist for the core fixture.
+// It records the registration trust boundary, not a proof of middleware behavior.
+// New operations must be reviewed; neither a path prefix nor an HTTP method alone
+// establishes authorization.
+func coreRouteClass(method, path string) string {
+	switch method + " " + path {
+	case "GET /api/posts",
+		"GET /api/posts/:slugOrID",
+		"POST /api/posts/:slugOrID/view",
+		"GET /api/posts/:slugOrID/related",
+		"GET /api/posts/:slugOrID/community",
+		"POST /api/posts/:slugOrID/like",
+		"PUT /api/posts/:slugOrID/like",
+		"DELETE /api/posts/:slugOrID/like",
+		"GET /api/tags",
+		"GET /api/tags/summary",
+		"GET /api/categories",
+		"GET /api/categories/:slug/posts",
+		"GET /api/pages/nav",
+		"GET /api/pages/:slug",
+		"GET /api/site",
+		"GET /api/posts/:slugOrID/comments",
+		"POST /api/posts/:slugOrID/comments",
+		"POST /api/comments/:id/report":
+		return "public-blog"
+	case "GET /api/me/blog-session",
+		"GET /api/me/notifications",
+		"PUT /api/me/notifications/read-all",
+		"PUT /api/me/notifications/:id/read",
+		"DELETE /api/me/notifications/:id",
+		"POST /api/me/notifications/batch-delete",
+		"DELETE /api/me/notifications",
+		"DELETE /api/me/notifications/clear-all":
+		return "member-session"
+	case "GET /api/admin/members",
+		"PUT /api/admin/members/:principalID",
+		"POST /api/admin/members/:principalID/transfer-owner",
+		"GET /api/admin/members/audits",
+		"GET /api/posts/:slugOrID/comments/all",
+		"GET /api/admin/comments",
+		"PUT /api/admin/comments/:id",
+		"DELETE /api/comments/:id",
+		"POST /api/posts",
+		"GET /api/admin/posts",
+		"GET /api/admin/posts/:id",
+		"PUT /api/posts/:slugOrID",
+		"GET /api/admin/posts/:id/versions",
+		"POST /api/admin/posts/:id/versions/:versionID/restore",
+		"GET /api/admin/categories",
+		"GET /api/admin/tags",
+		"GET /api/admin/media",
+		"POST /api/admin/media",
+		"PUT /api/admin/media/:id",
+		"GET /api/admin/media/:id/references",
+		"DELETE /api/admin/media/:id",
+		"POST /api/admin/posts/batch",
+		"DELETE /api/posts/:slugOrID",
+		"GET /api/admin/pages",
+		"GET /api/admin/pages/:id",
+		"POST /api/admin/pages",
+		"PUT /api/admin/pages/:id",
+		"DELETE /api/admin/pages/:id",
+		"POST /api/admin/categories",
+		"PUT /api/admin/categories/:id",
+		"DELETE /api/admin/categories/:id",
+		"PUT /api/admin/tags/:name",
+		"POST /api/admin/tags/merge",
+		"DELETE /api/admin/tags/:name",
+		"GET /api/admin/analytics",
+		"GET /api/admin/settings",
+		"PUT /api/admin/settings":
+		return "staff-session"
+	case "GET /api/external/v1/capabilities",
+		"POST /api/external/v1/capabilities/:name/invoke":
+		return "external-machine"
+	case "GET /api/admin/external-api/capabilities",
+		"GET /api/admin/external-api/clients",
+		"GET /api/admin/external-api/audits",
+		"POST /api/admin/external-api/clients",
+		"PUT /api/admin/external-api/clients/:id",
+		"POST /api/admin/external-api/clients/:id/rotate",
+		"DELETE /api/admin/external-api/clients/:id":
+		return "external-management"
+	case "GET /media/:filename",
+		"HEAD /media/:filename":
+		return "media-static"
+	case "GET /",
+		"GET /healthz",
+		"GET /feed.xml",
+		"GET /rss",
+		"GET /sitemap.xml",
+		"GET /swagger",
+		"GET /swagger/",
+		"GET /swagger/openapi.yaml",
+		"GET /test/alive":
+		return "operational"
+	default:
+		return ""
+	}
+}
+
+// Classify the routes registered by the core router configuration used above.
+// BFF, AI and Connector controllers are intentionally nil in this fixture;
+// their dynamically registered route sets are inventoried separately.
+func assertCoreRouteInventoryClassification(t *testing.T, routes gin.RoutesInfo) {
+	t.Helper()
+	counts := map[string]int{}
+	seen := make(map[string]bool, len(routes))
+	for _, route := range routes {
+		key := route.Method + " " + route.Path
+		if seen[key] {
+			t.Errorf("duplicate core route registration: %s", key)
+			continue
+		}
+		seen[key] = true
+		class := coreRouteClass(route.Method, route.Path)
+		if class == "" {
+			t.Errorf("unclassified core route: %s", key)
+			continue
+		}
+		counts[class]++
+	}
+	for _, expected := range []struct {
+		class string
+		count int
+	}{
+		{"public-blog", 18},
+		{"member-session", 8},
+		{"staff-session", 37},
+		{"external-machine", 2},
+		{"external-management", 7},
+		{"media-static", 2},
+		{"operational", 9},
+	} {
+		if counts[expected.class] != expected.count {
+			t.Errorf("core %s route count=%d, want %d", expected.class, counts[expected.class], expected.count)
+		}
+	}
+	t.Logf("core Gin route inventory: %#v (total=%d)", counts, len(routes))
+}
+
+func TestCoreRouteClassificationRejectsUnknownOperations(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		path   string
+		want   string
+	}{
+		{http.MethodPost, "/api/posts", "staff-session"},
+		{http.MethodPut, "/api/posts/:slugOrID", "staff-session"},
+		{http.MethodDelete, "/api/posts/:slugOrID", "staff-session"},
+		{http.MethodGet, "/api/posts", "public-blog"},
+		{http.MethodGet, "/api/posts/:slugOrID", "public-blog"},
+		{http.MethodPost, "/api/posts/:slugOrID/like", "public-blog"},
+		{http.MethodGet, "/api/unreviewed", ""},
+		{http.MethodGet, "/api/admin/unreviewed", ""},
+		{http.MethodPatch, "/api/posts/:slugOrID", ""},
+		{http.MethodGet, "/api/me/unreviewed", ""},
+		{http.MethodGet, "/api/external/v1/unreviewed", ""},
+		{http.MethodGet, "/media/unreviewed", ""},
+		{http.MethodGet, "/test/unreviewed", ""},
+	} {
+		if got := coreRouteClass(tc.method, tc.path); got != tc.want {
+			t.Errorf("%s %s: class=%q, want %q", tc.method, tc.path, got, tc.want)
+		}
+	}
 }
 
 // Compare actual Gin registrations, not a source regex, against the two
