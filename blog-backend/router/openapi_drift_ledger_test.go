@@ -74,78 +74,8 @@ func TestOpenAPIRouteDriftLedger(t *testing.T) {
 	// checked against actual Gin handlers and the explicit core trust inventory;
 	// schema/response acceptance is a separate task.
 	reviewedCore := reviewedCoreOmissions(t, engine.Routes())
-	// These operations require individual ownership/schema review. Inclusion
-	// here neither blesses their absence nor authorizes publishing them.
-	unreconciled := []string{
-		"DELETE /api/admin/agent-runs/:id",
-		"DELETE /api/admin/ai-workflow-runs/:id",
-		"DELETE /api/admin/ai-workflows/:id",
-		"DELETE /api/admin/embedding-profiles/:id",
-		"GET /api/admin/agent-skills/:id/export",
-		"GET /api/admin/agent-skills/:id/versions",
-		"GET /api/admin/ai-candidates",
-		"GET /api/admin/ai-editorial-tasks",
-		"GET /api/admin/ai-image-tasks/:id/events",
-		"GET /api/admin/ai-image-tasks/:id/preview",
-		"GET /api/admin/ai-index/content",
-		"GET /api/admin/ai-index/search",
-		"GET /api/admin/ai-index/status",
-		"GET /api/admin/ai-interactions",
-		"GET /api/admin/ai-interactions/:id",
-		"GET /api/admin/ai-media-candidates",
-		"GET /api/admin/ai-media-generation-reconciliation",
-		"GET /api/admin/ai-outcome-metrics",
-		"GET /api/admin/ai-suggestions",
-		"GET /api/admin/ai-workflow-metrics",
-		"GET /api/admin/ai-workflow-runs",
-		"GET /api/admin/ai-workflow-runs/:id/events",
-		"GET /api/admin/ai-workflow-runs/:id/interactions",
-		"GET /api/admin/ai-workflow-runs/:id/media-candidates",
-		"GET /api/admin/ai-workflow-runs/:id/steps",
-		"GET /api/admin/ai-workflows/:id",
-		"GET /api/admin/ai-workflows/:id/versions",
-		"GET /api/admin/embedding-profiles",
-		"GET /api/admin/provider-profiles/export",
-		"POST /api/admin/agent-skills/import",
-		"POST /api/admin/ai-candidates/:id/select",
-		"POST /api/admin/ai-draft-assist",
-		"POST /api/admin/ai-editorial-tasks/:id/status",
-		"POST /api/admin/ai-feedback",
-		"POST /api/admin/ai-generate-image",
-		"POST /api/admin/ai-image-tasks/:id/apply",
-		"POST /api/admin/ai-image-tasks/:id/cancel",
-		"POST /api/admin/ai-image-tasks/:id/regenerate",
-		"POST /api/admin/ai-image-tasks/:id/reject",
-		"POST /api/admin/ai-image-tasks/:id/select",
-		"POST /api/admin/ai-index/evaluate",
-		"POST /api/admin/ai-index/rebuild",
-		"POST /api/admin/ai-index/retry",
-		"POST /api/admin/ai-interactions/:id/cancel",
-		"POST /api/admin/ai-interactions/:id/resolve",
-		"POST /api/admin/ai-media-candidates/:id/attach-media",
-		"POST /api/admin/ai-media-candidates/:id/generate",
-		"POST /api/admin/ai-media-candidates/:id/manual-recovery",
-		"POST /api/admin/ai-media-candidates/:id/review",
-		"POST /api/admin/ai-suggestions/:id/convert",
-		"POST /api/admin/ai-suggestions/:id/ignore",
-		"POST /api/admin/ai-suggestions/refresh",
-		"POST /api/admin/ai-workflow-runs/:id/cancel",
-		"POST /api/admin/ai-workflow-runs/:id/media-candidates/apply",
-		"POST /api/admin/ai-workflow-runs/:id/media-candidates/reject",
-		"POST /api/admin/ai-workflow-runs/:id/media-candidates/select",
-		"POST /api/admin/ai-workflows/:id/disable",
-		"POST /api/admin/ai-workflows/:id/enable",
-		"POST /api/admin/ai-workflows/:id/preflight",
-		"POST /api/admin/ai-workflows/:id/rollback",
-		"POST /api/admin/ai-workflows/agent-drafts",
-		"POST /api/admin/ai-workflows/draft",
-		"POST /api/admin/embedding-profiles",
-		"POST /api/admin/embedding-profiles/:id/test",
-		"POST /api/admin/provider-profiles/:id/default/:purpose",
-		"POST /api/admin/provider-profiles/import",
-		"PUT /api/admin/ai-index/evaluation-cases",
-		"PUT /api/admin/embedding-profiles/:id",
-	}
+	// Reviewed AI omissions are internal Blog browser contracts, not machine APIs.
+	reviewedAI := reviewedAIOmissions(t, engine.Routes())
 	// These documented operations belong to the frozen Connector surface.
 	// No claim is made about their runtime registration in this fixture.
 	heldConnector := []string{
@@ -163,7 +93,7 @@ func TestOpenAPIRouteDriftLedger(t *testing.T) {
 	stale := []string{
 		"PUT /api/comments/:id/visibility",
 	}
-	expectedMissing := routeLedgerSet(t, infrastructure, browser, compatibility, reviewedCore, unreconciled)
+	expectedMissing := routeLedgerSet(t, infrastructure, browser, compatibility, reviewedCore, reviewedAI)
 	expectedDocumentOnly := routeLedgerSet(t, heldConnector, stale)
 	for _, issue := range routeSetDifferences(expectedMissing, routeSetSubtract(registered, documented)) {
 		t.Error("runtime-only: " + issue)
@@ -338,4 +268,140 @@ func reviewedCoreOmissions(t *testing.T, routes gin.RoutesInfo) []string {
 		}
 	}
 	return reviewed
+}
+
+// The explicit ownership and handler baseline is reviewed against web.go.
+// Boundary labels describe the existing route groups, not middleware execution.
+func reviewedAIOmissions(t *testing.T, routes gin.RoutesInfo) []string {
+	t.Helper()
+	type operation struct {
+		key    string
+		method string
+	}
+	groups := []struct {
+		owner    string
+		boundary string
+		ops      []operation
+	}{
+		{"agent", "content-author", []operation{
+			{"POST /api/admin/ai-draft-assist", "DraftAssist"},
+			{"POST /api/admin/ai-generate-image", "GenerateImage"},
+		}},
+		{"agent", "manage-ai", []operation{
+			{"DELETE /api/admin/agent-runs/:id", "DeleteRun"},
+			{"GET /api/admin/agent-skills/:id/export", "ExportSkill"},
+			{"GET /api/admin/agent-skills/:id/versions", "ListSkillVersions"},
+			{"GET /api/admin/ai-image-tasks/:id/events", "ImageTaskEvents"},
+			{"GET /api/admin/ai-image-tasks/:id/preview", "PreviewImageTask"},
+			{"GET /api/admin/ai-media-candidates", "ListMediaCandidates"},
+			{"GET /api/admin/ai-media-generation-reconciliation", "ListMediaGenerationReconciliation"},
+			{"GET /api/admin/ai-workflow-runs/:id/media-candidates", "WorkflowRunMediaCandidates"},
+			{"POST /api/admin/agent-skills/import", "ImportSkill"},
+			{"POST /api/admin/ai-image-tasks/:id/apply", "ApplyImageTask"},
+			{"POST /api/admin/ai-image-tasks/:id/cancel", "CancelImageTask"},
+			{"POST /api/admin/ai-image-tasks/:id/regenerate", "RegenerateImageTask"},
+			{"POST /api/admin/ai-image-tasks/:id/reject", "RejectImageTask"},
+			{"POST /api/admin/ai-image-tasks/:id/select", "SelectImageTask"},
+			{"POST /api/admin/ai-media-candidates/:id/attach-media", "AttachMediaAsset"},
+			{"POST /api/admin/ai-media-candidates/:id/generate", "GenerateMediaCandidate"},
+			{"POST /api/admin/ai-media-candidates/:id/review", "ReviewMediaCandidate"},
+			{"POST /api/admin/ai-workflow-runs/:id/media-candidates/apply", "ApplyWorkflowImageTasks"},
+			{"POST /api/admin/ai-workflow-runs/:id/media-candidates/reject", "RejectWorkflowImageTasks"},
+			{"POST /api/admin/ai-workflow-runs/:id/media-candidates/select", "SelectWorkflowImageTasks"},
+			{"POST /api/admin/ai-workflows/agent-drafts", "DraftWorkflowAgents"},
+			{"POST /api/admin/provider-profiles/:id/default/:purpose", "SetDefaultProvider"},
+			{"POST /api/admin/provider-profiles/import", "ImportProviders"},
+		}},
+		{"agent", "manage-ai-and-site", []operation{
+			{"POST /api/admin/ai-media-candidates/:id/manual-recovery", "ReleaseUncertainImageTask"},
+		}},
+		{"agent", "manage-ai-recent-mfa", []operation{
+			{"GET /api/admin/provider-profiles/export", "ExportProviders"},
+		}},
+		{"knowledge", "manage-ai", []operation{
+			{"DELETE /api/admin/embedding-profiles/:id", "DeleteEmbeddingProfile"},
+			{"GET /api/admin/ai-index/content", "ListIndexContent"},
+			{"GET /api/admin/ai-index/search", "SearchIndex"},
+			{"GET /api/admin/ai-index/status", "IndexStatus"},
+			{"GET /api/admin/embedding-profiles", "ListEmbeddingProfiles"},
+			{"POST /api/admin/ai-index/evaluate", "EvaluateIndex"},
+			{"POST /api/admin/ai-index/rebuild", "RebuildIndex"},
+			{"POST /api/admin/ai-index/retry", "RetryIndex"},
+			{"POST /api/admin/embedding-profiles", "CreateEmbeddingProfile"},
+			{"POST /api/admin/embedding-profiles/:id/test", "TestEmbeddingProfile"},
+			{"PUT /api/admin/ai-index/evaluation-cases", "ReplaceIndexEvaluation"},
+			{"PUT /api/admin/embedding-profiles/:id", "UpdateEmbeddingProfile"},
+		}},
+		{"operations", "manage-ai", []operation{
+			{"GET /api/admin/ai-candidates", "ListCandidateSets"},
+			{"GET /api/admin/ai-editorial-tasks", "ListEditorialTasks"},
+			{"GET /api/admin/ai-outcome-metrics", "OutcomeMetrics"},
+			{"GET /api/admin/ai-suggestions", "ListSuggestions"},
+			{"POST /api/admin/ai-candidates/:id/select", "SelectCandidate"},
+			{"POST /api/admin/ai-editorial-tasks/:id/status", "UpdateEditorialTaskStatus"},
+			{"POST /api/admin/ai-feedback", "SaveFeedback"},
+			{"POST /api/admin/ai-suggestions/:id/convert", "ConvertSuggestion"},
+			{"POST /api/admin/ai-suggestions/:id/ignore", "IgnoreSuggestion"},
+			{"POST /api/admin/ai-suggestions/refresh", "RefreshSuggestions"},
+		}},
+		{"workflow", "manage-ai", []operation{
+			{"DELETE /api/admin/ai-workflow-runs/:id", "DeleteWorkflowRun"},
+			{"DELETE /api/admin/ai-workflows/:id", "DeleteWorkflow"},
+			{"GET /api/admin/ai-interactions", "ListPendingInteractions"},
+			{"GET /api/admin/ai-interactions/:id", "GetInteraction"},
+			{"GET /api/admin/ai-workflow-metrics", "WorkflowMetrics"},
+			{"GET /api/admin/ai-workflow-runs", "ListWorkflowRuns"},
+			{"GET /api/admin/ai-workflow-runs/:id/events", "WorkflowRunEvents"},
+			{"GET /api/admin/ai-workflow-runs/:id/interactions", "WorkflowRunInteractions"},
+			{"GET /api/admin/ai-workflow-runs/:id/steps", "WorkflowRunSteps"},
+			{"GET /api/admin/ai-workflows/:id", "GetWorkflow"},
+			{"GET /api/admin/ai-workflows/:id/versions", "ListWorkflowVersions"},
+			{"POST /api/admin/ai-interactions/:id/cancel", "CancelInteraction"},
+			{"POST /api/admin/ai-interactions/:id/resolve", "ResolveInteraction"},
+			{"POST /api/admin/ai-workflow-runs/:id/cancel", "CancelWorkflowRun"},
+			{"POST /api/admin/ai-workflows/:id/disable", "DisableWorkflow"},
+			{"POST /api/admin/ai-workflows/:id/enable", "EnableWorkflow"},
+			{"POST /api/admin/ai-workflows/:id/preflight", "PreflightWorkflow"},
+			{"POST /api/admin/ai-workflows/:id/rollback", "RollbackWorkflow"},
+			{"POST /api/admin/ai-workflows/draft", "DraftWorkflow"},
+		}},
+	}
+	handlers := make(map[string]string, len(routes))
+	for _, route := range routes {
+		handlers[route.Method+" "+route.Path] = route.Handler
+	}
+	var reviewed []string
+	for _, group := range groups {
+		for _, op := range group.ops {
+			if !aiOmissionHandlerMatches(handlers[op.key], group.owner, op.method) {
+				t.Errorf("reviewed AI omission %s (%s) handler=%q, want %s.%s", op.key, group.boundary, handlers[op.key], group.owner, op.method)
+			}
+			reviewed = append(reviewed, op.key)
+		}
+	}
+	return reviewed
+}
+
+func aiOmissionHandlerMatches(handler, owner, method string) bool {
+	return strings.Contains(handler, "/internal/"+owner+"/controller.") && strings.HasSuffix(handler, "."+method+"-fm")
+}
+
+func TestAIOmissionHandlerIdentity(t *testing.T) {
+	const prefix = "github.com/rushairer/blog-backend/internal/"
+	for _, tc := range []struct {
+		name    string
+		handler string
+		want    bool
+	}{
+		{"correct", prefix + "agent/controller.(*Controller).ReleaseUncertainImageTask-fm", true},
+		{"missing", "", false},
+		{"wrong owner", prefix + "workflow/controller.(*Controller).ReleaseUncertainImageTask-fm", false},
+		{"wrong method", prefix + "agent/controller.(*Controller).GenerateMediaCandidate-fm", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := aiOmissionHandlerMatches(tc.handler, "agent", "ReleaseUncertainImageTask"); got != tc.want {
+				t.Fatalf("handler match=%v, want %v", got, tc.want)
+			}
+		})
+	}
 }
