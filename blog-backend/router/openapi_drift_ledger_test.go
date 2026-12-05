@@ -70,6 +70,10 @@ func TestOpenAPIRouteDriftLedger(t *testing.T) {
 		"DELETE /api/me/notifications/clear-all",
 		"POST /api/posts/:slugOrID/like",
 	}
+	// Reviewed core omissions remain part of the drift ledger. Ownership is
+	// checked against actual Gin handlers and the explicit core trust inventory;
+	// schema/response acceptance is a separate task.
+	reviewedCore := reviewedCoreOmissions(t, engine.Routes())
 	// These operations require individual ownership/schema review. Inclusion
 	// here neither blesses their absence nor authorizes publishing them.
 	unreconciled := []string{
@@ -77,10 +81,6 @@ func TestOpenAPIRouteDriftLedger(t *testing.T) {
 		"DELETE /api/admin/ai-workflow-runs/:id",
 		"DELETE /api/admin/ai-workflows/:id",
 		"DELETE /api/admin/embedding-profiles/:id",
-		"DELETE /api/admin/pages/:id",
-		"DELETE /api/admin/tags/:name",
-		"DELETE /api/me/notifications",
-		"DELETE /api/me/notifications/:id",
 		"GET /api/admin/agent-skills/:id/export",
 		"GET /api/admin/agent-skills/:id/versions",
 		"GET /api/admin/ai-candidates",
@@ -105,11 +105,6 @@ func TestOpenAPIRouteDriftLedger(t *testing.T) {
 		"GET /api/admin/ai-workflows/:id",
 		"GET /api/admin/ai-workflows/:id/versions",
 		"GET /api/admin/embedding-profiles",
-		"GET /api/admin/members",
-		"GET /api/admin/members/audits",
-		"GET /api/admin/pages",
-		"GET /api/admin/pages/:id",
-		"GET /api/admin/posts/:id",
 		"GET /api/admin/provider-profiles/export",
 		"POST /api/admin/agent-skills/import",
 		"POST /api/admin/ai-candidates/:id/select",
@@ -146,19 +141,10 @@ func TestOpenAPIRouteDriftLedger(t *testing.T) {
 		"POST /api/admin/ai-workflows/draft",
 		"POST /api/admin/embedding-profiles",
 		"POST /api/admin/embedding-profiles/:id/test",
-		"POST /api/admin/members/:principalID/transfer-owner",
-		"POST /api/admin/pages",
-		"POST /api/admin/posts/batch",
 		"POST /api/admin/provider-profiles/:id/default/:purpose",
 		"POST /api/admin/provider-profiles/import",
-		"POST /api/admin/tags/merge",
-		"POST /api/me/notifications/batch-delete",
-		"POST /api/posts/:slugOrID/view",
 		"PUT /api/admin/ai-index/evaluation-cases",
 		"PUT /api/admin/embedding-profiles/:id",
-		"PUT /api/admin/members/:principalID",
-		"PUT /api/admin/pages/:id",
-		"PUT /api/admin/tags/:name",
 	}
 	// These documented operations belong to the frozen Connector surface.
 	// No claim is made about their runtime registration in this fixture.
@@ -177,7 +163,7 @@ func TestOpenAPIRouteDriftLedger(t *testing.T) {
 	stale := []string{
 		"PUT /api/comments/:id/visibility",
 	}
-	expectedMissing := routeLedgerSet(t, infrastructure, browser, compatibility, unreconciled)
+	expectedMissing := routeLedgerSet(t, infrastructure, browser, compatibility, reviewedCore, unreconciled)
 	expectedDocumentOnly := routeLedgerSet(t, heldConnector, stale)
 	for _, issue := range routeSetDifferences(expectedMissing, routeSetSubtract(registered, documented)) {
 		t.Error("runtime-only: " + issue)
@@ -292,4 +278,64 @@ func TestRouteDriftLedgerRejectsNewAndObsoleteEntries(t *testing.T) {
 	if issues := routeSetDifferences(map[string]bool{old: true}, map[string]bool{old: true}); len(issues) != 0 {
 		t.Fatalf("unchanged ledger rejected: %v", issues)
 	}
+}
+
+// These are existing Blog browser operations, not External Capability v1
+// operations. The public view counter is an interactive Blog operation.
+func reviewedCoreOmissions(t *testing.T, routes gin.RoutesInfo) []string {
+	t.Helper()
+	groups := []struct {
+		owner string
+		class string
+		keys  []string
+	}{
+		{"access", "staff-session", []string{
+			"GET /api/admin/members",
+			"GET /api/admin/members/audits",
+			"PUT /api/admin/members/:principalID",
+			"POST /api/admin/members/:principalID/transfer-owner",
+		}},
+		{"page", "staff-session", []string{
+			"GET /api/admin/pages",
+			"GET /api/admin/pages/:id",
+			"POST /api/admin/pages",
+			"PUT /api/admin/pages/:id",
+			"DELETE /api/admin/pages/:id",
+		}},
+		{"post", "staff-session", []string{
+			"GET /api/admin/posts/:id",
+			"POST /api/admin/posts/batch",
+		}},
+		{"taxonomy", "staff-session", []string{
+			"PUT /api/admin/tags/:name",
+			"POST /api/admin/tags/merge",
+			"DELETE /api/admin/tags/:name",
+		}},
+		{"community", "member-session", []string{
+			"DELETE /api/me/notifications",
+			"DELETE /api/me/notifications/:id",
+			"POST /api/me/notifications/batch-delete",
+		}},
+		{"analytics", "public-blog", []string{
+			"POST /api/posts/:slugOrID/view",
+		}},
+	}
+	handlers := make(map[string]string, len(routes))
+	for _, route := range routes {
+		handlers[route.Method+" "+route.Path] = route.Handler
+	}
+	var reviewed []string
+	for _, group := range groups {
+		for _, key := range group.keys {
+			method, path, ok := strings.Cut(key, " ")
+			if !ok || coreRouteClass(method, path) != group.class {
+				t.Errorf("reviewed core omission %s no longer has trust class %s", key, group.class)
+			}
+			if !strings.Contains(handlers[key], "/internal/"+group.owner+"/controller.") {
+				t.Errorf("reviewed core omission %s has unexpected handler %q (want %s)", key, handlers[key], group.owner)
+			}
+			reviewed = append(reviewed, key)
+		}
+	}
+	return reviewed
 }
