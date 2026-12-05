@@ -12,6 +12,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/rushairer/blog-backend/internal/access"
+	agentcontroller "github.com/rushairer/blog-backend/internal/agent/controller"
+	"github.com/rushairer/blog-backend/internal/authbff"
+	knowledgecontroller "github.com/rushairer/blog-backend/internal/knowledge/controller"
+	operationscontroller "github.com/rushairer/blog-backend/internal/operations/controller"
+	workflowcontroller "github.com/rushairer/blog-backend/internal/workflow/controller"
 	externalcontroller "github.com/rushairer/blog-backend/internal/externalcapability/controller"
 	analyticsrepository "github.com/rushairer/blog-backend/internal/analytics/repository"
 	analyticsservice "github.com/rushairer/blog-backend/internal/analytics/service"
@@ -44,16 +49,10 @@ func (routerPostVersionRestorer) RestoreVersion(context.Context, int64, int64, i
 	return nil, nil
 }
 
-func TestRegisterWebRouterDoesNotConflictOnPostWildcards(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	engine := gin.New()
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			t.Fatalf("route registration panicked: %v", recovered)
-		}
-	}()
+func coreRouterOptions(t *testing.T) WebRouterOptions {
+	t.Helper()
 	postRepo := postrepository.NewPostRepository(nil)
-	RegisterWebRouterWithOptions(engine, WebRouterOptions{
+	return WebRouterOptions{
 		AuthOptions:   middleware.AuthOptions{Issuer: "http://issuer.test", Audience: "blog-bff", ClientID: "blog-bff"},
 		VisitorSecret: "test-secret", MediaDir: t.TempDir(), MediaStore: media.NewLocal(t.TempDir()),
 		PostSvc:           postservice.NewPostService(postRepo),
@@ -67,7 +66,18 @@ func TestRegisterWebRouterDoesNotConflictOnPostWildcards(t *testing.T) {
 		PostVersionSvc:    postversionservice.New(postversionrepository.New(nil), routerPostVersionRestorer{}),
 		ExternalCtrl:      externalcontroller.New(nil, nil), // Registration only; do not dispatch its service.
 		Verifier:          auth.NewVerifier("http://127.0.0.1:1/jwks"), AccessService: access.NewService(nil, access.Bootstrap{}),
-	})
+	}
+}
+
+func TestRegisterWebRouterDoesNotConflictOnPostWildcards(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			t.Fatalf("route registration panicked: %v", recovered)
+		}
+	}()
+	RegisterWebRouterWithOptions(engine, coreRouterOptions(t))
 
 	t.Run("ExternalCapabilityOpenAPIContract", func(t *testing.T) {
 		assertExternalCapabilityOpenAPIContract(t, engine.Routes())
@@ -363,6 +373,251 @@ func TestCoreRouteClassificationRejectsUnknownOperations(t *testing.T) {
 		if got := coreRouteClass(tc.method, tc.path); got != tc.want {
 			t.Errorf("%s %s: class=%q, want %q", tc.method, tc.path, got, tc.want)
 		}
+	}
+}
+
+
+// TestOptionalRouteInventory uses the real router composition and registration-only
+// zero-value controllers. No handler is dispatched, no external call is made, and
+// no Connector is enabled. Class labels describe reviewed registration boundaries;
+// they do not certify the middleware or the live production wiring.
+func TestOptionalRouteInventory(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	type routeContract struct {
+		key      string
+		boundary string
+	}
+	modes := []struct {
+		name    string
+		enable  func(*WebRouterOptions)
+		owner   string
+		routes  []routeContract
+	}{
+		{
+			name: "bff",
+			enable: func(opts *WebRouterOptions) {
+				opts.BFFClient = &authbff.Client{}
+			},
+			owner: "internal/authbff",
+			routes: []routeContract{
+				{"GET /api/auth/login", "browser-bff"},
+				{"GET /api/auth/callback", "browser-bff"},
+				{"GET /api/auth/me", "browser-bff"},
+				{"POST /api/auth/refresh", "browser-bff"},
+				{"POST /api/auth/logout", "browser-bff"},
+				{"GET /api/auth/logout/callback", "browser-bff"},
+				{"POST /api/auth/backchannel-logout", "oidc-backchannel"},
+				{"GET /api/auth/mfa/step-up", "browser-bff"},
+			},
+		},
+		{
+			name: "agentCtrl",
+			enable: func(opts *WebRouterOptions) {
+				opts.AgentCtrl = &agentcontroller.Controller{}
+			},
+			owner: "internal/agent/controller",
+			routes: []routeContract{
+				{"POST /api/admin/ai-draft-assist", "content-author"},
+				{"POST /api/admin/ai-generate-image", "content-author"},
+				{"POST /api/admin/ai-workflows/agent-drafts", "manage-ai"},
+				{"GET /api/admin/provider-profiles", "manage-ai"},
+				{"GET /api/admin/provider-profiles/export", "manage-ai-recent-mfa"},
+				{"POST /api/admin/provider-profiles/import", "manage-ai"},
+				{"POST /api/admin/provider-profiles", "manage-ai"},
+				{"PUT /api/admin/provider-profiles/:id", "manage-ai"},
+				{"DELETE /api/admin/provider-profiles/:id", "manage-ai"},
+				{"POST /api/admin/provider-profiles/:id/test", "manage-ai"},
+				{"POST /api/admin/provider-profiles/:id/default/:purpose", "manage-ai"},
+				{"GET /api/admin/agents", "manage-ai"},
+				{"POST /api/admin/agents", "manage-ai"},
+				{"GET /api/admin/agents/:id", "manage-ai"},
+				{"PUT /api/admin/agents/:id", "manage-ai"},
+				{"DELETE /api/admin/agents/:id", "manage-ai"},
+				{"POST /api/admin/agents/:id/enable", "manage-ai"},
+				{"POST /api/admin/agents/:id/disable", "manage-ai"},
+				{"POST /api/admin/agents/:id/run", "manage-ai"},
+				{"GET /api/admin/agent-skills", "manage-ai"},
+				{"POST /api/admin/agent-skills", "manage-ai"},
+				{"GET /api/admin/agent-skills/:id", "manage-ai"},
+				{"PUT /api/admin/agent-skills/:id", "manage-ai"},
+				{"DELETE /api/admin/agent-skills/:id", "manage-ai"},
+				{"GET /api/admin/agent-skills/:id/versions", "manage-ai"},
+				{"POST /api/admin/agent-skills/:id/copy", "manage-ai"},
+				{"GET /api/admin/agent-skills/:id/export", "manage-ai"},
+				{"POST /api/admin/agent-skills/import", "manage-ai"},
+				{"GET /api/admin/agent-tools", "manage-ai"},
+				{"GET /api/admin/agent-runs", "manage-ai"},
+				{"GET /api/admin/agent-runs/:id", "manage-ai"},
+				{"DELETE /api/admin/agent-runs/:id", "manage-ai"},
+				{"GET /api/admin/agent-approvals", "manage-ai"},
+				{"POST /api/admin/agent-approvals/:id/approve", "manage-ai"},
+				{"POST /api/admin/agent-approvals/:id/reject", "manage-ai"},
+				{"GET /api/admin/ai-workflow-runs/:id/media-candidates", "manage-ai"},
+				{"POST /api/admin/ai-workflow-runs/:id/media-candidates/select", "manage-ai"},
+				{"POST /api/admin/ai-workflow-runs/:id/media-candidates/apply", "manage-ai"},
+				{"POST /api/admin/ai-workflow-runs/:id/media-candidates/reject", "manage-ai"},
+				{"GET /api/admin/ai-media-candidates", "manage-ai"},
+				{"GET /api/admin/ai-media-generation-reconciliation", "manage-ai"},
+				{"POST /api/admin/ai-media-candidates/:id/manual-recovery", "manage-ai-and-site"},
+				{"POST /api/admin/ai-media-candidates/:id/review", "manage-ai"},
+				{"POST /api/admin/ai-media-candidates/:id/attach-media", "manage-ai"},
+				{"POST /api/admin/ai-media-candidates/:id/generate", "manage-ai"},
+				{"POST /api/admin/ai-image-tasks/:id/regenerate", "manage-ai"},
+				{"POST /api/admin/ai-image-tasks/:id/cancel", "manage-ai"},
+				{"POST /api/admin/ai-image-tasks/:id/reject", "manage-ai"},
+				{"POST /api/admin/ai-image-tasks/:id/select", "manage-ai"},
+				{"POST /api/admin/ai-image-tasks/:id/apply", "manage-ai"},
+				{"GET /api/admin/ai-image-tasks/:id/preview", "manage-ai"},
+				{"GET /api/admin/ai-image-tasks/:id/events", "manage-ai"},
+			},
+		},
+		{
+			name: "workflowCtrl",
+			enable: func(opts *WebRouterOptions) {
+				opts.WorkflowCtrl = &workflowcontroller.Controller{}
+			},
+			owner: "internal/workflow/controller",
+			routes: []routeContract{
+				{"POST /api/ai/webhooks/:event", "inbound-webhook"},
+				{"POST /api/admin/ai-workflows/draft", "manage-ai"},
+				{"GET /api/admin/ai-workflows", "manage-ai"},
+				{"POST /api/admin/ai-workflows", "manage-ai"},
+				{"GET /api/admin/ai-workflows/:id", "manage-ai"},
+				{"PUT /api/admin/ai-workflows/:id", "manage-ai"},
+				{"DELETE /api/admin/ai-workflows/:id", "manage-ai"},
+				{"GET /api/admin/ai-workflows/:id/versions", "manage-ai"},
+				{"POST /api/admin/ai-workflows/:id/rollback", "manage-ai"},
+				{"POST /api/admin/ai-workflows/:id/enable", "manage-ai"},
+				{"POST /api/admin/ai-workflows/:id/disable", "manage-ai"},
+				{"POST /api/admin/ai-workflows/:id/run", "manage-ai"},
+				{"POST /api/admin/ai-workflows/:id/dry-run", "manage-ai"},
+				{"POST /api/admin/ai-workflows/:id/preflight", "manage-ai"},
+				{"GET /api/admin/ai-workflow-runs", "manage-ai"},
+				{"DELETE /api/admin/ai-workflow-runs/:id", "manage-ai"},
+				{"POST /api/admin/ai-workflow-runs/:id/cancel", "manage-ai"},
+				{"GET /api/admin/ai-workflow-runs/:id/steps", "manage-ai"},
+				{"GET /api/admin/ai-workflow-runs/:id/resources", "manage-ai"},
+				{"GET /api/admin/ai-workflow-runs/:id/interactions", "manage-ai"},
+				{"GET /api/admin/ai-workflow-runs/:id/events", "manage-ai"},
+				{"GET /api/admin/ai-interactions/:id", "manage-ai"},
+				{"GET /api/admin/ai-interactions", "manage-ai"},
+				{"POST /api/admin/ai-interactions/:id/resolve", "manage-ai"},
+				{"POST /api/admin/ai-interactions/:id/cancel", "manage-ai"},
+				{"POST /api/admin/ai-workflow-runs/:id/retry", "manage-ai"},
+				{"POST /api/admin/ai-workflow-events", "manage-ai"},
+				{"GET /api/admin/ai-resources/:type", "manage-ai"},
+				{"GET /api/admin/ai-workflow-metrics", "manage-ai"},
+			},
+		},
+		{
+			name: "operationsCtrl",
+			enable: func(opts *WebRouterOptions) {
+				opts.OperationsCtrl = &operationscontroller.Controller{}
+			},
+			owner: "internal/operations/controller",
+			routes: []routeContract{
+				{"GET /api/admin/ai-suggestions", "manage-ai"},
+				{"POST /api/admin/ai-suggestions/refresh", "manage-ai"},
+				{"POST /api/admin/ai-suggestions/:id/ignore", "manage-ai"},
+				{"POST /api/admin/ai-suggestions/:id/convert", "manage-ai"},
+				{"GET /api/admin/ai-editorial-tasks", "manage-ai"},
+				{"POST /api/admin/ai-editorial-tasks/:id/status", "manage-ai"},
+				{"GET /api/admin/ai-candidates", "manage-ai"},
+				{"POST /api/admin/ai-candidates/:id/select", "manage-ai"},
+				{"POST /api/admin/ai-feedback", "manage-ai"},
+				{"GET /api/admin/ai-outcome-metrics", "manage-ai"},
+			},
+		},
+		{
+			name: "knowledgeCtrl",
+			enable: func(opts *WebRouterOptions) {
+				opts.KnowledgeCtrl = &knowledgecontroller.Controller{}
+			},
+			owner: "internal/knowledge/controller",
+			routes: []routeContract{
+				{"GET /api/admin/embedding-profiles", "manage-ai"},
+				{"POST /api/admin/embedding-profiles", "manage-ai"},
+				{"PUT /api/admin/embedding-profiles/:id", "manage-ai"},
+				{"DELETE /api/admin/embedding-profiles/:id", "manage-ai"},
+				{"POST /api/admin/embedding-profiles/:id/test", "manage-ai"},
+				{"GET /api/admin/ai-index/status", "manage-ai"},
+				{"GET /api/admin/ai-index/content", "manage-ai"},
+				{"GET /api/admin/ai-index/search", "manage-ai"},
+				{"POST /api/admin/ai-index/rebuild", "manage-ai"},
+				{"POST /api/admin/ai-index/retry", "manage-ai"},
+				{"PUT /api/admin/ai-index/evaluation-cases", "manage-ai"},
+				{"POST /api/admin/ai-index/evaluate", "manage-ai"},
+			},
+		},
+	}
+	core := gin.New()
+	RegisterWebRouterWithOptions(core, coreRouterOptions(t))
+	assertCoreRouteInventoryClassification(t, core.Routes())
+	coreHandlers := make(map[string]string, len(core.Routes()))
+	for _, route := range core.Routes() {
+		coreHandlers[route.Method+" "+route.Path] = route.Handler
+	}
+
+	type expectedRoute struct {
+		owner    string
+		boundary string
+	}
+	for _, selected := range []string{"bff", "agentCtrl", "workflowCtrl", "operationsCtrl", "knowledgeCtrl", "all"} {
+		t.Run(selected, func(t *testing.T) {
+			opts := coreRouterOptions(t)
+			expected := map[string]expectedRoute{}
+			for _, mode := range modes {
+				if selected != "all" && selected != mode.name {
+					continue
+				}
+				mode.enable(&opts)
+				for _, route := range mode.routes {
+					if _, exists := expected[route.key]; exists {
+						t.Fatalf("duplicate optional contract: %s", route.key)
+					}
+					if _, exists := coreHandlers[route.key]; exists {
+						t.Fatalf("optional contract overlaps core: %s", route.key)
+					}
+					expected[route.key] = expectedRoute{mode.owner, route.boundary}
+				}
+			}
+			engine := gin.New()
+			RegisterWebRouterWithOptions(engine, opts)
+			seen := map[string]bool{}
+			for _, route := range engine.Routes() {
+				key := route.Method + " " + route.Path
+				if seen[key] {
+					t.Errorf("duplicate registered route: %s", key)
+					continue
+				}
+				seen[key] = true
+				if handler, ok := coreHandlers[key]; ok {
+					if route.Handler != handler {
+						t.Errorf("core route owner changed for %s: %s", key, route.Handler)
+					}
+					continue
+				}
+				contract, ok := expected[key]
+				if !ok {
+					t.Errorf("unreviewed optional route: %s", key)
+					continue
+				}
+				if !strings.Contains(route.Handler, "/"+contract.owner+".") {
+					t.Errorf("%s (%s) handler=%q, want owner %s", key, contract.boundary, route.Handler, contract.owner)
+				}
+			}
+			for key := range coreHandlers {
+				if !seen[key] {
+					t.Errorf("missing core route: %s", key)
+				}
+			}
+			for key, contract := range expected {
+				if !seen[key] {
+					t.Errorf("missing optional route: %s (%s)", key, contract.boundary)
+				}
+			}
+			t.Logf("registered %d routes (%d core, %d expected optional)", len(seen), len(coreHandlers), len(expected))
+		})
 	}
 }
 
