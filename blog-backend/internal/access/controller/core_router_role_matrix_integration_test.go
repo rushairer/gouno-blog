@@ -253,7 +253,7 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 				"acr": "urn:gouno:aal1", "auth_time": time.Now().Unix(),
 			}
 		}
-		read := func(id int64) *postdomain.Post {
+		read := func(t *testing.T, id int64) *postdomain.Post {
 			t.Helper()
 			post, err := postRepo.GetByID(ctx, id)
 			if err != nil || post == nil {
@@ -350,7 +350,7 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 		for _, tc := range writes {
 			t.Run(tc.name, func(t *testing.T) {
 				setIdentity(tc.subject)
-				before := read(tc.post.ID)
+				before := read(t, tc.post.ID)
 				revision := before.Revision
 				if tc.stale {
 					revision--
@@ -387,7 +387,7 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 				rec := httptest.NewRecorder()
 				engine.ServeHTTP(rec, req)
 				envelope := checkResponse(t, rec, tc.want, tc.message)
-				after := read(before.ID)
+				after := read(t, before.ID)
 				if tc.want != http.StatusOK {
 					if !reflect.DeepEqual(before, after) {
 						t.Fatal("rejected request changed persisted Post")
