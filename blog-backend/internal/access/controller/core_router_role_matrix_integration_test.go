@@ -1,11 +1,13 @@
 package controller_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -47,7 +49,8 @@ func (coreRoleMatrixRestorer) RestoreVersion(context.Context, int64, int64, int6
 
 // TestCoreRouterRoleMatrixIntegration uses migrated, disposable PostgreSQL
 // and real Gin routes with synthetic trusted BFF claims. No business mutation,
-// real token verification or session-store lookup is performed.
+// real token verification or session-store lookup is performed by the read matrix.
+// The PostScope subtest mutates only its own disposable Post fixtures.
 func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := testsupport.OpenTestDB(t)
@@ -94,8 +97,8 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 		return sub, id
 	}
 	admin, _ := seed(access.RoleAdmin, "active")
-	editor, _ := seed(access.RoleEditor, "active")
-	author, _ := seed(access.RoleAuthor, "active")
+	editor, editorID := seed(access.RoleEditor, "active")
+	author, authorID := seed(access.RoleAuthor, "active")
 	moderator, _ := seed(access.RoleModerator, "active")
 	roleless, _ := seed("", "active")
 	unbound, _ := seed("", "")
@@ -211,4 +214,199 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 			})
 		}
 	}
+
+	t.Run("PostScope", func(t *testing.T) {
+		postSvc := postservice.NewPostService(postRepo)
+		var postIDs []int64
+		t.Cleanup(func() {
+			if _, err := db.ExecContext(context.Background(), "DELETE FROM posts WHERE id=ANY($1)", pq.Array(postIDs)); err != nil {
+				t.Errorf("Post fixture cleanup: %v", err)
+			}
+		})
+		seedPost := func(name string, creator *int64, status postdomain.PostStatus) *postdomain.Post {
+			t.Helper()
+			post := &postdomain.Post{
+				Title: suffix + "-" + name, Slug: suffix + "-" + name,
+				Content: "isolated router fixture", Status: status,
+				CreatedByPrincipalID: creator, UpdatedByPrincipalID: creator,
+			}
+			if err := postSvc.CreatePost(ctx, post); err != nil {
+				t.Fatal(err)
+			}
+			postIDs = append(postIDs, post.ID)
+			if post.ID <= 0 || post.Revision <= 0 {
+				t.Fatal("fixture missing persisted identity/revision")
+			}
+			return post
+		}
+		own := seedPost("own-draft", &authorID, postdomain.PostStatusDraft)
+		other := seedPost("other-draft", &editorID, postdomain.PostStatusDraft)
+		legacy := seedPost("legacy-draft", nil, postdomain.PostStatusDraft)
+		published := seedPost("published", &editorID, postdomain.PostStatusPublished)
+		setIdentity := func(subject string) {
+			if subject == "" {
+				claims = nil
+				return
+			}
+			claims = jwt.MapClaims{
+				"iss": issuer, "sub": subject, "roles": []any{"admin"},
+				"acr": "urn:gouno:aal1", "auth_time": time.Now().Unix(),
+			}
+		}
+		read := func(id int64) *postdomain.Post {
+			t.Helper()
+			post, err := postRepo.GetByID(ctx, id)
+			if err != nil || post == nil {
+				t.Fatalf("fixture read failed: %v", err)
+			}
+			return post
+		}
+		type responseEnvelope struct {
+			Code      int             `json:"code"`
+			Message   string          `json:"message"`
+			ErrorCode string          `json:"error_code"`
+			Data      json.RawMessage `json:"data"`
+		}
+		checkResponse := func(t *testing.T, rec *httptest.ResponseRecorder, want int, message string) responseEnvelope {
+			t.Helper()
+			if rec.Code != want {
+				t.Fatalf("status=%d want=%d", rec.Code, want)
+			}
+			var envelope responseEnvelope
+			if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil || envelope.Code != want {
+				t.Fatalf("invalid envelope code=%d err=%v", envelope.Code, err)
+			}
+			if want >= 400 && (envelope.Message != message || (len(envelope.Data) != 0 && string(envelope.Data) != "null")) {
+				t.Fatal("denied response did not preserve fixed message or withhold data")
+			}
+			return envelope
+		}
+		// Administrative collaboration reads intentionally differ from public
+		// draft preview; the latter must conceal unowned or authorless drafts.
+		reads := []struct {
+			name, subject string
+			post          *postdomain.Post
+			admin, bySlug bool
+			want          int
+			message       string
+		}{
+			{"anonymous-published", "", published, false, true, 200, ""},
+			{"anonymous-draft", "", own, false, false, 404, "post not found"},
+			{"author-own-id", author, own, false, false, 200, ""},
+			{"author-own-slug", author, own, false, true, 200, ""},
+			{"author-other-id", author, other, false, false, 404, "post not found"},
+			{"author-other-slug", author, other, false, true, 404, "post not found"},
+			{"author-legacy", author, legacy, false, false, 404, "post not found"},
+			{"editor-other", editor, own, false, true, 200, ""},
+			{"editor-legacy", editor, legacy, false, true, 200, ""},
+			{"moderator-draft", moderator, own, false, false, 404, "post not found"},
+			{"suspended-draft", suspended, own, false, true, 404, "post not found"},
+			{"author-admin-other", author, other, true, false, 200, ""},
+			{"author-admin-legacy", author, legacy, true, true, 200, ""},
+			{"moderator-admin", moderator, own, true, false, 403, "forbidden"},
+		}
+		for _, tc := range reads {
+			t.Run(tc.name, func(t *testing.T) {
+				setIdentity(tc.subject)
+				path := "/api/posts/"
+				if tc.admin {
+					path = "/api/admin/posts/"
+				}
+				if tc.bySlug {
+					path += tc.post.Slug
+				} else {
+					path += fmt.Sprint(tc.post.ID)
+				}
+				rec := httptest.NewRecorder()
+				engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				envelope := checkResponse(t, rec, tc.want, tc.message)
+				if tc.want == http.StatusOK {
+					var got postdomain.Post
+					if err := json.Unmarshal(envelope.Data, &got); err != nil || got.ID != tc.post.ID || got.Slug != tc.post.Slug || got.Content != tc.post.Content {
+						t.Fatal("read did not return the admitted Post fixture")
+					}
+				}
+			})
+		}
+		writes := []struct {
+			name, subject, method string
+			post                  *postdomain.Post
+			csrf, stale           bool
+			want                  int
+			message               string
+			actorID               int64
+		}{
+			{"author-other-update", author, http.MethodPut, other, true, false, 403, "您仅能编辑自己创建的文章（他人文章仅供只读查看）", 0},
+			{"author-legacy-update", author, http.MethodPut, legacy, true, false, 403, "您仅能编辑自己创建的文章（他人文章仅供只读查看）", 0},
+			{"moderator-update", moderator, http.MethodPut, own, true, false, 403, "forbidden", 0},
+			{"suspended-update", suspended, http.MethodPut, own, true, false, 403, "forbidden", 0},
+			{"anonymous-update", "", http.MethodPut, own, true, false, 401, "Blog BFF session required", 0},
+			{"author-missing-csrf", author, http.MethodPut, own, false, false, 403, "CSRF token mismatch", 0},
+			{"author-delete-own", author, http.MethodDelete, own, true, false, 403, "forbidden", 0},
+			{"author-update-own", author, http.MethodPut, own, true, false, 200, "", authorID},
+			{"author-stale-revision", author, http.MethodPut, own, true, true, 409, "request conflict", 0},
+			{"editor-update-other", editor, http.MethodPut, own, true, false, 200, "", editorID},
+		}
+		for _, tc := range writes {
+			t.Run(tc.name, func(t *testing.T) {
+				setIdentity(tc.subject)
+				before := read(tc.post.ID)
+				revision := before.Revision
+				if tc.stale {
+					revision--
+					if revision <= 0 {
+						t.Fatal("expected a prior successful revision increment")
+					}
+				}
+				title := suffix + "-" + tc.name
+				payload, err := json.Marshal(map[string]any{
+					"title": title, "slug": before.Slug, "content": before.Content,
+					"status": before.Status, "expected_revision": revision,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := httptest.NewRequest(tc.method, fmt.Sprintf("/api/posts/%d", before.ID), bytes.NewReader(payload))
+				req.Header.Set("Content-Type", "application/json")
+				if tc.csrf {
+					tokenRec := httptest.NewRecorder()
+					engine.ServeHTTP(tokenRec, httptest.NewRequest(http.MethodGet, "/api/posts/"+published.Slug, nil))
+					var token *http.Cookie
+					for _, cookie := range tokenRec.Result().Cookies() {
+						if cookie.Name == middleware.BlogCSRFCookie {
+							token = cookie
+							break
+						}
+					}
+					if tokenRec.Code != http.StatusOK || token == nil || token.Value == "" {
+						t.Fatal("CSRF issuance control failed")
+					}
+					req.AddCookie(token)
+					req.Header.Set("X-CSRF-Token", token.Value)
+				}
+				rec := httptest.NewRecorder()
+				engine.ServeHTTP(rec, req)
+				envelope := checkResponse(t, rec, tc.want, tc.message)
+				after := read(before.ID)
+				if tc.want != http.StatusOK {
+					if !reflect.DeepEqual(before, after) {
+						t.Fatal("rejected request changed persisted Post")
+					}
+					if tc.stale && envelope.ErrorCode != "POST_REVISION_CONFLICT" {
+						t.Fatal("revision conflict error code drift")
+					}
+					return
+				}
+				var got postdomain.Post
+				if err := json.Unmarshal(envelope.Data, &got); err != nil || got.ID != after.ID || got.Title != title || got.Revision != after.Revision {
+					t.Fatal("success response does not match persisted update")
+				}
+				if after.Title != title || after.Revision != before.Revision+1 || after.Status != before.Status ||
+					!reflect.DeepEqual(after.CreatedByPrincipalID, before.CreatedByPrincipalID) ||
+					after.UpdatedByPrincipalID == nil || *after.UpdatedByPrincipalID != tc.actorID {
+					t.Fatal("admitted update violated revision, status or author attribution")
+				}
+			})
+		}
+	})
 }
