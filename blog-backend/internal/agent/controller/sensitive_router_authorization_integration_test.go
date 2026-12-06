@@ -93,17 +93,26 @@ func TestAISensitiveRouterAuthorizationIntegration(t *testing.T) {
 		}
 		id := snapshot.Principal.ID
 		ids = append(ids, id)
+		if status == "" {
+			return sub, id
+		}
 		var memberID int64
 		if err := db.QueryRowContext(ctx, "INSERT INTO blog_memberships(principal_id,status) VALUES($1,$2) RETURNING id", id, status).Scan(&memberID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.ExecContext(ctx, "INSERT INTO blog_role_bindings(membership_id,role) VALUES($1,$2)", memberID, role); err != nil {
-			t.Fatal(err)
+		if role != "" {
+			if _, err := db.ExecContext(ctx, "INSERT INTO blog_role_bindings(membership_id,role) VALUES($1,$2)", memberID, role); err != nil {
+				t.Fatal(err)
+			}
 		}
 		return sub, id
 	}
 	admin, adminID := seed(access.RoleAdmin, "active")
 	editor, _ := seed(access.RoleEditor, "active")
+	author, _ := seed(access.RoleAuthor, "active")
+	moderator, _ := seed(access.RoleModerator, "active")
+	roleless, _ := seed("", "active")
+	unbound, _ := seed("", "")
 	suspended, _ := seed(access.RoleAdmin, "suspended")
 	probe := &sensitiveProviderProbe{}
 	management := agentservice.NewManagementService(agentservice.ManagementServiceDependencies{Providers: probe}, nil, nil, nil, nil)
@@ -159,6 +168,16 @@ func TestAISensitiveRouterAuthorizationIntegration(t *testing.T) {
 	}
 	cases := []scenario{
 		{"export-local-editor", "GET", exportPath, editor, "urn:gouno:aal2", 0, true, false, 403, 0, "forbidden"},
+		{"list-local-editor", "GET", listPath, editor, "urn:gouno:aal2", 0, true, false, 403, 0, "forbidden"},
+		{"export-local-author", "GET", exportPath, author, "urn:gouno:aal2", 0, true, false, 403, 0, "forbidden"},
+		{"list-local-author", "GET", listPath, author, "urn:gouno:aal2", 0, true, false, 403, 0, "forbidden"},
+		{"export-local-moderator", "GET", exportPath, moderator, "urn:gouno:aal2", 0, true, false, 403, 0, "forbidden"},
+		{"list-local-moderator", "GET", listPath, moderator, "urn:gouno:aal2", 0, true, false, 403, 0, "forbidden"},
+		{"export-active-without-role", "GET", exportPath, roleless, "urn:gouno:aal2", 0, true, false, 403, 0, "forbidden"},
+		{"list-active-without-role", "GET", listPath, roleless, "urn:gouno:aal2", 0, true, false, 403, 0, "forbidden"},
+		{"export-without-membership", "GET", exportPath, unbound, "urn:gouno:aal2", 0, true, false, 403, 0, "forbidden"},
+		{"list-without-membership", "GET", listPath, unbound, "urn:gouno:aal2", 0, true, false, 403, 0, "forbidden"},
+		{"list-suspended-admin", "GET", listPath, suspended, "urn:gouno:aal2", 0, true, false, 403, 0, "forbidden"},
 		{"export-suspended-admin", "GET", exportPath, suspended, "urn:gouno:aal2", 0, true, false, 403, 0, "forbidden"},
 		{"export-AAL1", "GET", exportPath, admin, "urn:gouno:aal1", 0, true, false, 403, 0, "multi-factor authentication required"},
 		{"export-stale-XHR", "GET", exportPath, admin, "urn:gouno:aal2", 20*time.Minute, true, false, 403, 0, "recent multi-factor authentication required"},
@@ -227,4 +246,69 @@ func TestAISensitiveRouterAuthorizationIntegration(t *testing.T) {
 	if total != 1 || failed != 1 {
 		t.Fatalf("manual recovery audit total=%d failed=%d, want one failed audit only", total, failed)
 	}
+
+	// Keep the same trusted session projection across requests, with no SSO
+	// role claim. Change only disposable local authorization fixture rows.
+	// This exercises fresh request-time resolution, not role-management
+	// mutation or concurrent in-flight revocation semantics.
+	t.Run("same-session-local-role-refresh", func(t *testing.T) {
+		claims = jwt.MapClaims{
+			"iss": issuer, "sub": admin,
+			"acr": "urn:gouno:aal2", "amr": []string{"totp"},
+			"auth_time": time.Now().Unix(),
+		}
+		check := func(want int) {
+			t.Helper()
+			for _, path := range []string{listPath, exportPath} {
+				before := probe.reads
+				rec := httptest.NewRecorder()
+				engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				wantReads := 0
+				if want == http.StatusOK {
+					wantReads = 1
+				}
+				if rec.Code != want || probe.reads-before != wantReads {
+					t.Fatalf("%s status=%d want=%d provider reads=%d want=%d", path, rec.Code, want, probe.reads-before, wantReads)
+				}
+				if want == http.StatusForbidden {
+					var envelope struct {
+						Code    int    `json:"code"`
+						Message string `json:"message"`
+					}
+					if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil || envelope.Code != want || envelope.Message != "forbidden" {
+						t.Fatalf("%s unexpected denial envelope: %#v (decode error: %v)", path, envelope, err)
+					}
+					if rec.Header().Get("Content-Disposition") != "" {
+						t.Fatal("denied request returned a download header")
+					}
+				}
+			}
+		}
+		change := func(query string, args ...any) {
+			t.Helper()
+			result, err := db.ExecContext(ctx, query, args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n, err := result.RowsAffected(); err != nil || n != 1 {
+				t.Fatalf("fixture change affected %d rows, error=%v; want exactly one", n, err)
+			}
+		}
+		const changeRole = `UPDATE blog_role_bindings SET role=$2
+			WHERE membership_id=(SELECT id FROM blog_memberships WHERE principal_id=$1) AND role=$3`
+		const bumpVersion = `UPDATE blog_memberships SET authorization_version=authorization_version+1 WHERE principal_id=$1`
+		const changeStatus = `UPDATE blog_memberships SET status=$2, authorization_version=authorization_version+1 WHERE principal_id=$1`
+
+		check(http.StatusOK)
+		change(changeRole, adminID, access.RoleEditor, access.RoleAdmin)
+		change(bumpVersion, adminID)
+		check(http.StatusForbidden)
+		change(changeRole, adminID, access.RoleAdmin, access.RoleEditor)
+		change(bumpVersion, adminID)
+		check(http.StatusOK)
+		change(changeStatus, adminID, "suspended")
+		check(http.StatusForbidden)
+		change(changeStatus, adminID, "active")
+		check(http.StatusOK)
+	})
 }
