@@ -779,4 +779,164 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 			assertState(t, map[int64]bool{})
 		})
 	})
+
+	t.Run("CommentModeration", func(t *testing.T) {
+		post := &postdomain.Post{Title: suffix + "-moderation", Slug: suffix + "-moderation", Content: "isolated moderation fixture", Status: postdomain.PostStatusPublished}
+		if err := postservice.NewPostService(postRepo).CreatePost(ctx, post); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			for _, query := range []string{"DELETE FROM notifications WHERE post_id=$1", "DELETE FROM posts WHERE id=$1"} {
+				if _, err := db.ExecContext(context.Background(), query, post.ID); err != nil {
+					t.Errorf("moderation cleanup: %v", err)
+				}
+			}
+		})
+		repo := communityrepository.NewCommunityRepository(db)
+		parent := &communitydomain.Comment{PostID: post.ID, Author: "Recipient", AuthorPrincipalID: &authorID, AuthorType: "user", Content: "parent", Status: "visible", IsVisible: true}
+		if err := repo.CreateComment(ctx, parent); err != nil {
+			t.Fatal(err)
+		}
+		reply := &communitydomain.Comment{PostID: post.ID, ParentID: &parent.ID, Author: "Sender", AuthorPrincipalID: &editorID, AuthorType: "user", Content: "pending reply", Status: "pending"}
+		if err := repo.CreateComment(ctx, reply); err != nil {
+			t.Fatal(err)
+		}
+		publicPath := "/api/posts/" + post.Slug + "/comments"
+		moderatePath := fmt.Sprintf("/api/admin/comments/%d", reply.ID)
+		deletePath := fmt.Sprintf("/api/comments/%d", reply.ID)
+		type envelope struct {
+			Code    int             `json:"code"`
+			Message string          `json:"message"`
+			Data    json.RawMessage `json:"data"`
+		}
+		request := func(t *testing.T, subject, method, path, body string, csrf bool, want int, message string) envelope {
+			t.Helper()
+			claims = nil
+			if subject != "" {
+				claims = jwt.MapClaims{"iss": issuer, "sub": subject, "roles": []any{"admin"}, "acr": "urn:gouno:aal1", "auth_time": time.Now().Unix()}
+			}
+			req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+			req.Header.Set("Content-Type", "application/json")
+			if csrf {
+				tokenRec := httptest.NewRecorder()
+				engine.ServeHTTP(tokenRec, httptest.NewRequest(http.MethodGet, publicPath, nil))
+				var token *http.Cookie
+				for _, cookie := range tokenRec.Result().Cookies() {
+					if cookie.Name == middleware.BlogCSRFCookie {
+						token = cookie
+						break
+					}
+				}
+				if tokenRec.Code != http.StatusOK || token == nil || token.Value == "" {
+					t.Fatal("CSRF issuance control failed")
+				}
+				req.AddCookie(token)
+				req.Header.Set("X-CSRF-Token", token.Value)
+			}
+			rec := httptest.NewRecorder()
+			engine.ServeHTTP(rec, req)
+			var got envelope
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != want {
+				t.Fatalf("moderation status=%d want=%d decode=%v", rec.Code, want, err)
+			}
+			if want >= 400 && (got.Code != want || got.Message != message || (len(got.Data) != 0 && string(got.Data) != "null")) {
+				t.Fatal("moderation denial envelope drift")
+			}
+			return got
+		}
+		assertState := func(t *testing.T, status string, notifications int) {
+			t.Helper()
+			var actual string
+			var visible bool
+			if err := db.QueryRowContext(ctx, "SELECT status,is_visible FROM comments WHERE id=$1", reply.ID).Scan(&actual, &visible); err != nil || actual != status || visible != (status == "visible") {
+				t.Fatalf("unexpected persisted reply state: status=%q visible=%v err=%v", actual, visible, err)
+			}
+			var total, intended int
+			if err := db.QueryRowContext(ctx, "SELECT COUNT(*),COUNT(*) FILTER (WHERE recipient_principal_id=$2 AND type='comment_reply') FROM notifications WHERE post_id=$1 AND comment_id=$3", post.ID, authorID, reply.ID).Scan(&total, &intended); err != nil || total != notifications || intended != notifications {
+				t.Fatalf("unexpected moderation notification effect: total=%d intended=%d err=%v", total, intended, err)
+			}
+		}
+		checkList := func(t *testing.T, got envelope, wantReply bool) {
+			t.Helper()
+			var items []*communitydomain.Comment
+			if err := json.Unmarshal(got.Data, &items); err != nil {
+				t.Fatal(err)
+			}
+			expected := map[int64]bool{parent.ID: true}
+			if wantReply {
+				expected[reply.ID] = true
+			}
+			actual := make(map[int64]bool, len(items))
+			for _, item := range items {
+				if item == nil {
+					t.Fatal("nil comment")
+				}
+				actual[item.ID] = true
+			}
+			if len(items) != len(expected) || !reflect.DeepEqual(actual, expected) {
+				t.Fatal("comment visibility boundary drift")
+			}
+		}
+		assertState(t, "pending", 0)
+		t.Run("public-pending-hidden", func(t *testing.T) {
+			checkList(t, request(t, "", http.MethodGet, publicPath, "", false, 200, ""), false)
+		})
+		t.Run("moderator-all", func(t *testing.T) {
+			checkList(t, request(t, moderator, http.MethodGet, publicPath+"/all", "", false, 200, ""), true)
+		})
+		t.Run("author-all-denied", func(t *testing.T) {
+			request(t, author, http.MethodGet, publicPath+"/all", "", false, 403, "forbidden")
+		})
+		t.Run("anonymous-all-denied", func(t *testing.T) {
+			request(t, "", http.MethodGet, publicPath+"/all", "", false, 401, "Blog BFF session required")
+		})
+		const approve = `{"status":"visible"}`
+		for _, tc := range []struct {
+			name, subject, message string
+			want                   int
+			csrf                   bool
+		}{
+			{"anonymous", "", "Blog BFF session required", 401, true},
+			{"author", author, "forbidden", 403, true},
+			{"editor", editor, "forbidden", 403, true},
+			{"suspended", suspended, "forbidden", 403, true},
+			{"missing-csrf", moderator, "CSRF token mismatch", 403, false},
+		} {
+			t.Run(tc.name+"-moderate", func(t *testing.T) {
+				request(t, tc.subject, http.MethodPut, moderatePath, approve, tc.csrf, tc.want, tc.message)
+				assertState(t, "pending", 0)
+			})
+			t.Run(tc.name+"-delete", func(t *testing.T) {
+				request(t, tc.subject, http.MethodDelete, deletePath, "", tc.csrf, tc.want, tc.message)
+				assertState(t, "pending", 0)
+			})
+		}
+		t.Run("invalid-status", func(t *testing.T) {
+			request(t, moderator, http.MethodPut, moderatePath, `{"status":"invalid"}`, true, 400, "invalid request")
+			assertState(t, "pending", 0)
+		})
+		t.Run("approve", func(t *testing.T) {
+			request(t, moderator, http.MethodPut, moderatePath, approve, true, 200, "")
+			assertState(t, "visible", 1)
+			checkList(t, request(t, "", http.MethodGet, publicPath, "", false, 200, ""), true)
+		})
+		t.Run("repeat-approval", func(t *testing.T) {
+			request(t, moderator, http.MethodPut, moderatePath, approve, true, 200, "")
+			assertState(t, "visible", 1)
+		})
+		t.Run("hide", func(t *testing.T) {
+			request(t, moderator, http.MethodPut, moderatePath, `{"status":"hidden"}`, true, 200, "")
+			assertState(t, "hidden", 1)
+			checkList(t, request(t, "", http.MethodGet, publicPath, "", false, 200, ""), false)
+		})
+		t.Run("delete", func(t *testing.T) {
+			request(t, moderator, http.MethodDelete, deletePath, "", true, 200, "")
+			var count int
+			if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM comments WHERE id=$1", reply.ID).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("admitted delete did not remove reply: count=%d err=%v", count, err)
+			}
+			checkList(t, request(t, moderator, http.MethodGet, publicPath+"/all", "", false, 200, ""), false)
+			request(t, moderator, http.MethodDelete, deletePath, "", true, 404, "resource not found")
+		})
+	})
 }
