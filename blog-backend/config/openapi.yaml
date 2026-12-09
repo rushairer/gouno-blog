@@ -718,6 +718,7 @@ paths:
   /admin/posts/{id}/versions:
     get:
       summary: List saved article versions
+      description: Blog-local content authors may read saved histories, including other authors' articles. An existing article without history returns an empty array.
       security:
         - BlogSessionCookie: []
       parameters:
@@ -729,10 +730,45 @@ paths:
       responses:
         '200':
           description: The most recent 50 snapshots
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogPostVersionListResponse'
+        '400':
+          description: Invalid article ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '401':
+          description: Blog BFF session required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '403':
+          description: Blog-local permission denied
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '404':
+          description: Article not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
 
   /admin/posts/{id}/versions/{versionID}/restore:
     post:
       summary: Restore an article version
+      description: Requires Blog-local edit permission for the target article and CSRF protection. The expected revision is compared atomically with the current article revision.
       security:
         - BlogSessionCookie: []
       parameters:
@@ -759,14 +795,48 @@ paths:
                   format: int64
                   minimum: 1
       responses:
-        '400':
-          description: Missing or invalid expected_revision; reload the article
-        '409':
-          description: POST_REVISION_CONFLICT; preserve the unsaved draft
         '200':
           description: Restored article; the replaced content is retained as a snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogRestoredPostResponse'
+        '400':
+          description: Invalid identifier or expected_revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '401':
+          description: Blog BFF session required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '403':
+          description: Blog-local permission or CSRF denied
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
         '404':
-          description: Article version not found
+          description: Article or article version not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '409':
+          description: POST_REVISION_CONFLICT; preserve the unsaved draft
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
 
   /admin/media:
     get:
@@ -1969,6 +2039,7 @@ components:
         code: {type: integer}
         message: {type: string}
         request_id: {type: string}
+        error_code: {type: string}
       description: Fixed public error envelope; no business result is returned.
     BlogEmptySuccessResponse:
       type: object
@@ -2024,6 +2095,72 @@ components:
             page: {type: integer, minimum: 1}
             page_size: {type: integer, minimum: 1}
             pageSize: {type: integer, minimum: 1}
+    BlogPostVersion:
+      type: object
+      additionalProperties: false
+      required: [id, post_id, title, slug, summary, tags, status, created_at]
+      properties:
+        id: {type: integer, format: int64}
+        post_id: {type: integer, format: int64}
+        title: {type: string}
+        slug: {type: string}
+        summary: {type: string}
+        content: {type: string}
+        tags: {type: array, items: {type: string}}
+        category_id: {type: integer, format: int64}
+        cover_url: {type: string}
+        cover_alt: {type: string}
+        seo_title: {type: string}
+        seo_description: {type: string}
+        status: {type: string, enum: [draft, scheduled, published]}
+        published_at: {type: string, format: date-time}
+        scheduled_at: {type: string, format: date-time}
+        created_at: {type: string, format: date-time}
+    BlogPostVersionListResponse:
+      type: object
+      required: [code, message, data]
+      properties:
+        code: {type: integer, enum: [200]}
+        message: {type: string, enum: [success]}
+        data:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/BlogPostVersion'
+    BlogRestoredPost:
+      type: object
+      additionalProperties: false
+      required: [revision, id, title, slug, summary, content, tags, status, views_count, likes_count, created_at, updated_at]
+      properties:
+        revision: {type: integer, format: int64, minimum: 1}
+        id: {type: integer, format: int64}
+        title: {type: string}
+        slug: {type: string}
+        summary: {type: string}
+        content: {type: string}
+        tags: {type: array, items: {type: string}}
+        category_id: {type: integer, format: int64}
+        cover_url: {type: string}
+        cover_alt: {type: string}
+        seo_title: {type: string}
+        seo_description: {type: string}
+        status: {type: string, enum: [draft, scheduled, published]}
+        published_at: {type: string, format: date-time}
+        scheduled_at: {type: string, format: date-time}
+        created_at: {type: string, format: date-time}
+        views_count: {type: integer, format: int64}
+        likes_count: {type: integer, format: int64}
+        created_by_principal_id: {type: integer, format: int64}
+        updated_by_principal_id: {type: integer, format: int64}
+        updated_at: {type: string, format: date-time}
+    BlogRestoredPostResponse:
+      type: object
+      required: [code, message, data]
+      properties:
+        code: {type: integer, enum: [200]}
+        message: {type: string, enum: [success]}
+        data:
+          $ref: '#/components/schemas/BlogRestoredPost'
     AIWorkflowScopePolicy:
       type: object
       required: [mode, discovery_tools]
