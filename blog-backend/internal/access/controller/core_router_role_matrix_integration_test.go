@@ -1050,7 +1050,10 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 				got := request(t, tc.subject, http.MethodGet, fmt.Sprintf("/api/admin/posts/%d/versions", tc.version.PostID), "", false, tc.want, tc.message)
 				if tc.want == http.StatusOK {
 					var items []*postversiondomain.PostVersion
-					if err := json.Unmarshal(got.Data, &items); err != nil || len(items) != 1 || !reflect.DeepEqual(items[0], tc.version) {
+					if err := json.Unmarshal(got.Data, &items); err != nil || len(items) != 1 || items[0] == nil ||
+						items[0].ID != tc.version.ID || items[0].PostID != tc.version.PostID || items[0].Title != tc.version.Title ||
+						items[0].Content != tc.version.Content || items[0].Slug != tc.version.Slug || items[0].Status != tc.version.Status ||
+						!items[0].CreatedAt.Equal(tc.version.CreatedAt) {
 						t.Fatal("list did not return exactly the requested Post history")
 					}
 				}
@@ -1073,7 +1076,8 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 			{"cross-post-version", author, own, otherVersion, true, false, 404, "resource not found"},
 			{"stale-revision", author, own, ownVersion, true, true, 409, "request conflict"},
 			{"author-own-restore", author, own, ownVersion, true, false, 200, ""},
-			{"editor-other-restore", editor, legacy, legacyVersion, true, false, 200, ""},
+			{"editor-other-restore", editor, other, otherVersion, true, false, 200, ""},
+			{"editor-legacy-restore", editor, legacy, legacyVersion, true, false, 200, ""},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				before := read(t, tc.target.ID)
