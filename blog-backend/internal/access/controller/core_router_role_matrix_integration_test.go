@@ -20,6 +20,7 @@ import (
 	communitydomain "github.com/rushairer/blog-backend/internal/community/domain"
 	communityrepository "github.com/rushairer/blog-backend/internal/community/repository"
 	communityservice "github.com/rushairer/blog-backend/internal/community/service"
+	"github.com/rushairer/blog-backend/internal/dbtx"
 	"github.com/rushairer/blog-backend/internal/media"
 	mediarepository "github.com/rushairer/blog-backend/internal/media/repository"
 	mediaservice "github.com/rushairer/blog-backend/internal/media/service"
@@ -29,6 +30,8 @@ import (
 	postdomain "github.com/rushairer/blog-backend/internal/post/domain"
 	postrepository "github.com/rushairer/blog-backend/internal/post/repository"
 	postservice "github.com/rushairer/blog-backend/internal/post/service"
+	"github.com/rushairer/blog-backend/internal/postversion"
+	postversiondomain "github.com/rushairer/blog-backend/internal/postversion/domain"
 	postversionrepository "github.com/rushairer/blog-backend/internal/postversion/repository"
 	postversionservice "github.com/rushairer/blog-backend/internal/postversion/service"
 	recommendationrepository "github.com/rushairer/blog-backend/internal/recommendation/repository"
@@ -41,18 +44,13 @@ import (
 	"github.com/rushairer/blog-backend/middleware"
 	"github.com/rushairer/blog-backend/router"
 	auth "github.com/rushairer/gouno/auth"
+	"go.uber.org/zap"
 )
-
-type coreRoleMatrixRestorer struct{}
-
-func (coreRoleMatrixRestorer) RestoreVersion(context.Context, int64, int64, int64) (*postdomain.Post, error) {
-	panic("unexpected Post dispatch")
-}
 
 // TestCoreRouterRoleMatrixIntegration uses migrated, disposable PostgreSQL
 // and real Gin routes with synthetic trusted BFF claims. No business mutation,
 // real token verification or session-store lookup is performed by the read matrix.
-// The PostScope and PageScope subtests mutate only their disposable fixtures.
+// Mutation subtests operate only on their own disposable fixtures.
 func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := testsupport.OpenTestDB(t)
@@ -116,6 +114,8 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 		c.Next()
 	})
 	postRepo := postrepository.NewPostRepository(db)
+	versionRepo := postversionrepository.New(db)
+	versionRestorer := postversion.NewRestoreCoordinator(dbtx.NewTransactor(db, zap.NewNop()), versionRepo, postRepo)
 	router.RegisterWebRouterWithOptions(engine, router.WebRouterOptions{
 		AuthOptions: middleware.AuthOptions{Issuer: issuer, Audience: "blog-bff", ClientID: "blog-bff"},
 		VisitorSecret: "test-secret", MediaDir: t.TempDir(), MediaStore: media.NewLocal(t.TempDir()),
@@ -127,7 +127,7 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 		CommunitySvc: communityservice.NewCommunityService(communityrepository.NewCommunityRepository(db), postRepo),
 		AnalyticsSvc: analyticsservice.New(analyticsrepository.New(db)),
 		RecommendationSvc: recommendationservice.New(recommendationrepository.New(db)),
-		PostVersionSvc: postversionservice.New(postversionrepository.New(db), coreRoleMatrixRestorer{}),
+		PostVersionSvc: postversionservice.New(versionRepo, versionRestorer),
 		Verifier: auth.NewVerifier("http://127.0.0.1:1/jwks"), AccessService: accessSvc,
 	})
 
@@ -938,5 +938,186 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 			checkList(t, request(t, moderator, http.MethodGet, publicPath+"/all", "", false, 200, ""), false)
 			request(t, moderator, http.MethodDelete, deletePath, "", true, 404, "resource not found")
 		})
+	})
+
+	t.Run("PostVersionScope", func(t *testing.T) {
+		var postIDs []int64
+		t.Cleanup(func() {
+			if _, err := db.ExecContext(context.Background(), "DELETE FROM posts WHERE id=ANY($1)", pq.Array(postIDs)); err != nil {
+				t.Errorf("version fixture cleanup: %v", err)
+			}
+		})
+		read := func(t *testing.T, id int64) *postdomain.Post {
+			t.Helper()
+			p, err := postRepo.GetByID(ctx, id)
+			if err != nil || p == nil {
+				t.Fatalf("version fixture read: %v", err)
+			}
+			return p
+		}
+		history := func(t *testing.T, id int64) []*postversiondomain.PostVersion {
+			t.Helper()
+			items, err := versionRepo.ListVersions(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return items
+		}
+		seedVersion := func(name string, creator *int64) (*postdomain.Post, *postversiondomain.PostVersion) {
+			t.Helper()
+			p := &postdomain.Post{
+				Title: suffix + "-" + name, Slug: suffix + "-" + name,
+				Content: "original version fixture", Status: postdomain.PostStatusDraft,
+				CreatedByPrincipalID: creator, UpdatedByPrincipalID: creator,
+			}
+			if err := postservice.NewPostService(postRepo).CreatePost(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+			postIDs = append(postIDs, p.ID)
+			// The existing PostgreSQL history trigger captures the old content.
+			if _, err := db.ExecContext(ctx, "UPDATE posts SET title=$2, content=$3 WHERE id=$1", p.ID, p.Title+"-edited", "edited version fixture"); err != nil {
+				t.Fatal(err)
+			}
+			items := history(t, p.ID)
+			current := read(t, p.ID)
+			if len(items) != 1 || items[0].ID <= 0 || items[0].PostID != p.ID || items[0].Title != p.Title ||
+				items[0].Content != p.Content || current.Revision <= 1 || current.Title == p.Title {
+				t.Fatal("history fixture did not capture the prior revision")
+			}
+			return current, items[0]
+		}
+		own, ownVersion := seedVersion("version-own", &authorID)
+		other, otherVersion := seedVersion("version-other", &editorID)
+		legacy, legacyVersion := seedVersion("version-legacy", nil)
+		type envelope struct {
+			Code      int             `json:"code"`
+			Message   string          `json:"message"`
+			ErrorCode string          `json:"error_code"`
+			Data      json.RawMessage `json:"data"`
+		}
+		request := func(t *testing.T, subject, method, path, payload string, csrf bool, want int, message string) envelope {
+			t.Helper()
+			claims = nil
+			if subject != "" {
+				claims = jwt.MapClaims{"iss": issuer, "sub": subject, "roles": []any{"admin"},
+					"acr": "urn:gouno:aal1", "auth_time": time.Now().Unix()}
+			}
+			req := httptest.NewRequest(method, path, bytes.NewBufferString(payload))
+			req.Header.Set("Content-Type", "application/json")
+			if csrf {
+				tokenRec := httptest.NewRecorder()
+				engine.ServeHTTP(tokenRec, httptest.NewRequest(http.MethodGet, "/test/alive", nil))
+				var token *http.Cookie
+				for _, cookie := range tokenRec.Result().Cookies() {
+					if cookie.Name == middleware.BlogCSRFCookie {
+						token = cookie
+						break
+					}
+				}
+				if tokenRec.Code != http.StatusOK || token == nil || token.Value == "" {
+					t.Fatal("CSRF issuance control failed")
+				}
+				req.AddCookie(token)
+				req.Header.Set("X-CSRF-Token", token.Value)
+			}
+			rec := httptest.NewRecorder()
+			engine.ServeHTTP(rec, req)
+			var got envelope
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != want || got.Code != want {
+				t.Fatalf("status=%d envelope=%d want=%d decode=%v", rec.Code, got.Code, want, err)
+			}
+			if want >= 400 && (got.Message != message || (len(got.Data) != 0 && string(got.Data) != "null")) {
+				t.Fatal("denial did not preserve fixed error or withhold data")
+			}
+			return got
+		}
+		// Author collaboration reads include other and legacy Post histories.
+		for _, tc := range []struct {
+			name, subject string
+			version       *postversiondomain.PostVersion
+			want          int
+			message       string
+		}{
+			{"author-own-list", author, ownVersion, 200, ""},
+			{"author-other-list", author, otherVersion, 200, ""},
+			{"author-legacy-list", author, legacyVersion, 200, ""},
+			{"editor-list", editor, ownVersion, 200, ""},
+			{"anonymous-list", "", ownVersion, 401, "Blog BFF session required"},
+			{"moderator-list", moderator, ownVersion, 403, "forbidden"},
+			{"suspended-list", suspended, ownVersion, 403, "forbidden"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got := request(t, tc.subject, http.MethodGet, fmt.Sprintf("/api/admin/posts/%d/versions", tc.version.PostID), "", false, tc.want, tc.message)
+				if tc.want == http.StatusOK {
+					var items []*postversiondomain.PostVersion
+					if err := json.Unmarshal(got.Data, &items); err != nil || len(items) != 1 || items[0] == nil ||
+						items[0].ID != tc.version.ID || items[0].PostID != tc.version.PostID || items[0].Title != tc.version.Title ||
+						items[0].Content != tc.version.Content || items[0].Slug != tc.version.Slug || items[0].Status != tc.version.Status ||
+						!items[0].CreatedAt.Equal(tc.version.CreatedAt) {
+						t.Fatal("list did not return exactly the requested Post history")
+					}
+				}
+			})
+		}
+		for _, tc := range []struct {
+			name, subject string
+			target        *postdomain.Post
+			version       *postversiondomain.PostVersion
+			csrf, stale   bool
+			want          int
+			message       string
+		}{
+			{"author-other-restore", author, other, otherVersion, true, false, 403, "您仅能编辑自己创建的文章（他人文章仅供只读查看）"},
+			{"author-legacy-restore", author, legacy, legacyVersion, true, false, 403, "您仅能编辑自己创建的文章（他人文章仅供只读查看）"},
+			{"moderator-restore", moderator, own, ownVersion, true, false, 403, "forbidden"},
+			{"suspended-restore", suspended, own, ownVersion, true, false, 403, "forbidden"},
+			{"anonymous-restore", "", own, ownVersion, true, false, 401, "Blog BFF session required"},
+			{"missing-csrf", author, own, ownVersion, false, false, 403, "CSRF token mismatch"},
+			{"cross-post-version", author, own, otherVersion, true, false, 404, "resource not found"},
+			{"stale-revision", author, own, ownVersion, true, true, 409, "request conflict"},
+			{"author-own-restore", author, own, ownVersion, true, false, 200, ""},
+			{"editor-other-restore", editor, other, otherVersion, true, false, 200, ""},
+			{"editor-legacy-restore", editor, legacy, legacyVersion, true, false, 200, ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				before := read(t, tc.target.ID)
+				beforeHistory := history(t, before.ID)
+				rev := before.Revision
+				if tc.stale {
+					rev--
+				}
+				got := request(t, tc.subject, http.MethodPost,
+					fmt.Sprintf("/api/admin/posts/%d/versions/%d/restore", before.ID, tc.version.ID),
+					fmt.Sprintf(`{"expected_revision":%d}`, rev), tc.csrf, tc.want, tc.message)
+				after := read(t, before.ID)
+				afterHistory := history(t, before.ID)
+				if tc.want != http.StatusOK {
+					if !reflect.DeepEqual(before, after) || !reflect.DeepEqual(beforeHistory, afterHistory) {
+						t.Fatal("rejected restore changed Post or its history")
+					}
+					if tc.stale && got.ErrorCode != "POST_REVISION_CONFLICT" {
+						t.Fatal("restore revision conflict code drift")
+					}
+					if tc.version.PostID != before.ID && !reflect.DeepEqual(history(t, tc.version.PostID), []*postversiondomain.PostVersion{tc.version}) {
+						t.Fatal("foreign history changed")
+					}
+					return
+				}
+				var restored postdomain.Post
+				if err := json.Unmarshal(got.Data, &restored); err != nil || restored.ID != after.ID || restored.Revision != after.Revision ||
+					restored.Title != after.Title || restored.Content != after.Content {
+					t.Fatal("restore response diverged from persisted Post")
+				}
+				if after.Revision != before.Revision+1 || after.Title != tc.version.Title || after.Content != tc.version.Content ||
+					after.Status != tc.version.Status || !reflect.DeepEqual(before.CreatedByPrincipalID, after.CreatedByPrincipalID) {
+					t.Fatal("restore violated snapshot, revision or original ownership")
+				}
+				if len(afterHistory) != len(beforeHistory)+1 || afterHistory[0].Title != before.Title ||
+					afterHistory[0].Content != before.Content || afterHistory[0].PostID != before.ID ||
+					!reflect.DeepEqual(afterHistory[1:], beforeHistory) {
+					t.Fatal("restore did not retain the replaced revision and immutable history")
+				}
+			})
+		}
 	})
 }
