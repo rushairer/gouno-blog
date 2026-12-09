@@ -533,17 +533,50 @@ paths:
   /me/notifications:
     get:
       summary: List the signed-in user's notifications and unread count
+      description: The list is scoped to the current active Blog-local member. Unread counts all owned unread notifications, not just the current page.
       security:
         - BlogSessionCookie: []
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            default: 30
       responses:
         '200':
           description: Notification page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogNotificationListResponse'
         '401':
-          description: Unauthorized
+          description: Blog BFF session required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '403':
+          description: Blog-local permission denied
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
 
   /me/notifications/{id}/read:
     put:
       summary: Mark one owned notification as read
+      description: Requires an active Blog-local membership and valid CSRF token. A foreign notification is indistinguishable from a missing notification.
       security:
         - BlogSessionCookie: []
       parameters:
@@ -552,20 +585,77 @@ paths:
           required: true
           schema:
             type: integer
+            format: int64
+            minimum: 1
       responses:
         '200':
           description: Notification marked read
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogEmptySuccessResponse'
+        '400':
+          description: Invalid notification ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '401':
+          description: Blog BFF session required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '403':
+          description: Blog-local permission or CSRF denied
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
         '404':
           description: Notification does not exist or belongs to another user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
 
   /me/notifications/read-all:
     put:
       summary: Mark all owned notifications as read
+      description: Requires an active Blog-local membership and valid CSRF token; other recipients are unaffected.
       security:
         - BlogSessionCookie: []
       responses:
         '200':
           description: Notifications marked read
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogEmptySuccessResponse'
+        '401':
+          description: Blog BFF session required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '403':
+          description: Blog-local permission or CSRF denied
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
 
   /admin/comments:
     get:
@@ -1151,6 +1241,22 @@ paths:
       responses:
         '200':
           description: Public site settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogSiteSettingsResponse'
+        '404':
+          description: Settings resource not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
 
   /admin/categories:
     get:
@@ -1856,6 +1962,68 @@ components:
       bearerFormat: GounoExternalAPIKey
       description: High-entropy gouno_live_* server credential. Do not embed in browser code.
   schemas:
+    BlogCoreErrorResponse:
+      type: object
+      required: [code, message]
+      properties:
+        code: {type: integer}
+        message: {type: string}
+        request_id: {type: string}
+      description: Fixed public error envelope; no business result is returned.
+    BlogEmptySuccessResponse:
+      type: object
+      required: [code, message]
+      properties:
+        code: {type: integer, enum: [200]}
+        message: {type: string, enum: [success]}
+      description: Successful operation with no business result payload.
+    BlogSiteSettingsResponse:
+      type: object
+      required: [code, message, data]
+      properties:
+        code: {type: integer, enum: [200]}
+        message: {type: string, enum: [success]}
+        data:
+          type: object
+          additionalProperties:
+            type: string
+      description: Current public settings map. Keys are not a closed schema.
+    BlogNotification:
+      type: object
+      additionalProperties: false
+      required: [id, type, post_slug, post_title, actor_name, created_at]
+      properties:
+        id: {type: integer, format: int64}
+        type: {type: string}
+        post_id: {type: integer, format: int64}
+        post_slug: {type: string}
+        post_title: {type: string}
+        comment_id: {type: integer, format: int64}
+        actor_name: {type: string}
+        title: {type: string}
+        body: {type: string}
+        href: {type: string}
+        read_at: {type: string, format: date-time}
+        created_at: {type: string, format: date-time}
+    BlogNotificationListResponse:
+      type: object
+      required: [code, message, data]
+      properties:
+        code: {type: integer, enum: [200]}
+        message: {type: string, enum: [success]}
+        data:
+          type: object
+          additionalProperties: false
+          required: [list, unread, page, page_size, pageSize]
+          properties:
+            list:
+              type: array
+              items:
+                $ref: '#/components/schemas/BlogNotification'
+            unread: {type: integer, minimum: 0}
+            page: {type: integer, minimum: 1}
+            page_size: {type: integer, minimum: 1}
+            pageSize: {type: integer, minimum: 1}
     AIWorkflowScopePolicy:
       type: object
       required: [mode, discovery_tools]
