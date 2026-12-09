@@ -5,10 +5,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,8 +50,99 @@ import (
 	"github.com/rushairer/blog-backend/middleware"
 	"github.com/rushairer/blog-backend/router"
 	auth "github.com/rushairer/gouno/auth"
+	"github.com/santhosh-tekuri/jsonschema/v5"
 	"go.uber.org/zap"
+	"go.yaml.in/yaml/v3"
 )
+
+// coreResponseContract checks the documented response selected by method, path
+// and actual HTTP status. Only the reviewed Core schemas are compiled; external
+// references are forbidden. The fixture retains separate persisted-state and
+// exact error-message assertions.
+func coreResponseContract(t *testing.T) func(*testing.T, string, string, *httptest.ResponseRecorder, string) {
+	t.Helper()
+	raw, err := os.ReadFile("../../../config/openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec struct {
+		Paths map[string]map[string]struct {
+			Responses map[string]struct {
+				Content map[string]struct {
+					Schema struct {
+						Ref string `yaml:"$ref"`
+					}
+				}
+			}
+		}
+		Components struct {
+			Schemas map[string]any
+		}
+	}
+	if err := yaml.Unmarshal(raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	schemas := map[string]any{}
+	for _, name := range []string{"BlogCoreErrorResponse", "BlogEmptySuccessResponse", "BlogSiteSettingsResponse", "BlogNotification", "BlogNotificationListResponse"} {
+		if spec.Components.Schemas[name] == nil {
+			t.Fatalf("missing Core response schema %s", name)
+		}
+		schemas[name] = spec.Components.Schemas[name]
+	}
+	compiled := map[string]*jsonschema.Schema{}
+	return func(t *testing.T, method, path string, rec *httptest.ResponseRecorder, wantSchema string) {
+		t.Helper()
+		const prefix = "#/components/schemas/"
+		if rec.Code >= 400 {
+			wantSchema = "BlogCoreErrorResponse"
+		}
+		response, ok := spec.Paths[path][strings.ToLower(method)].Responses[strconv.Itoa(rec.Code)]
+		ref := response.Content["application/json"].Schema.Ref
+		if !ok || ref != prefix+wantSchema || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {
+			t.Fatalf("Core response contract: %s %s status=%d ref=%q", method, path, rec.Code, ref)
+		}
+		schema := compiled[ref]
+		if schema == nil {
+			resource, err := json.Marshal(map[string]any{"$ref": ref, "components": map[string]any{"schemas": schemas}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			compiler := jsonschema.NewCompiler()
+			compiler.Draft = jsonschema.Draft2020
+			compiler.LoadURL = func(string) (io.ReadCloser, error) {
+				return nil, errors.New("external schema loading disabled")
+			}
+			const schemaURL = "https://example.invalid/core-response.json"
+			if err := compiler.AddResource(schemaURL, bytes.NewReader(resource)); err != nil {
+				t.Fatal(err)
+			}
+			schema, err = compiler.Compile(schemaURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			compiled[ref] = schema
+		}
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Validate(body); err != nil {
+			t.Fatal(err)
+		}
+		if body["code"] != float64(rec.Code) {
+			t.Fatal("Core envelope code differs from HTTP status")
+		}
+		if (rec.Code >= 400 || wantSchema == "BlogEmptySuccessResponse") && body["data"] != nil {
+			t.Fatal("unexpected Core result payload")
+		}
+		if wantSchema == "BlogNotificationListResponse" {
+			data := body["data"].(map[string]any)
+			if data["page_size"] != data["pageSize"] {
+				t.Fatal("notification pagination aliases differ")
+			}
+		}
+	}
+}
 
 // TestCoreRouterRoleMatrixIntegration uses migrated, disposable PostgreSQL
 // and real Gin routes with synthetic trusted BFF claims. No business mutation,
@@ -55,6 +151,7 @@ import (
 func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := testsupport.OpenTestDB(t)
+	validateResponse := coreResponseContract(t)
 	t.Cleanup(func() { _ = db.Close() })
 	ctx := context.Background()
 	accessSvc := access.NewService(db, access.Bootstrap{})
@@ -662,6 +759,14 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 			if want >= 400 && (got.Code != want || got.Message != message || (len(got.Data) != 0 && string(got.Data) != "null")) {
 				t.Fatal("notification denial envelope drift")
 			}
+			switch {
+			case method == http.MethodGet && path == root:
+				validateResponse(t, method, "/me/notifications", rec, "BlogNotificationListResponse")
+			case method == http.MethodPut && path == root+"/read-all":
+				validateResponse(t, method, "/me/notifications/read-all", rec, "BlogEmptySuccessResponse")
+			case method == http.MethodPut && strings.HasPrefix(path, root+"/") && strings.HasSuffix(path, "/read"):
+				validateResponse(t, method, "/me/notifications/{id}/read", rec, "BlogEmptySuccessResponse")
+			}
 			return got
 		}
 		state := func(t *testing.T, principalID int64) map[int64]bool {
@@ -724,6 +829,11 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 			csrf                                 bool
 			want                                 int
 		}{
+			{"anonymous-list", "", http.MethodGet, root, "Blog BFF session required", false, 401},
+			{"suspended-list", suspended, http.MethodGet, root, "forbidden", false, 403},
+			{"invalid-id", author, http.MethodPut, root + "/0/read", "invalid id", true, 400},
+			{"anonymous-read-all", "", http.MethodPut, root + "/read-all", "Blog BFF session required", true, 401},
+			{"roleless-read-all", roleless, http.MethodPut, root + "/read-all", "forbidden", true, 403},
 			{"foreign-read", author, http.MethodPut, fmt.Sprintf("%s/%d/read", root, foreign), "resource not found", true, 404},
 			{"foreign-delete", author, http.MethodDelete, fmt.Sprintf("%s/%d", root, foreign), "resource not found", true, 404},
 			{"anonymous-read", "", http.MethodPut, fmt.Sprintf("%s/%d/read", root, own), "Blog BFF session required", true, 401},
@@ -778,6 +888,16 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 				t.Fatal("clear-all count drift")
 			}
 			assertState(t, map[int64]bool{})
+		})
+		t.Run("empty-list", func(t *testing.T) {
+			got := request(t, author, http.MethodGet, root, nil, false, 200, "")
+			var data struct {
+				List   []*communitydomain.Notification `json:"list"`
+				Unread int                             `json:"unread"`
+			}
+			if err := json.Unmarshal(got.Data, &data); err != nil || data.List == nil || len(data.List) != 0 || data.Unread != 0 {
+				t.Fatal("empty notification page must retain an empty array and zero unread count")
+			}
 		})
 	})
 
@@ -1230,6 +1350,9 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 				rec := httptest.NewRecorder()
 				engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
 				got := check(t, rec, tc.want, tc.message)
+				if tc.path == "/api/site" {
+					validateResponse(t, http.MethodGet, "/site", rec, "BlogSiteSettingsResponse")
+				}
 				if tc.want == 200 && !reflect.DeepEqual(got, decode(t, before)) {
 					t.Fatal("settings read does not match persistence")
 				}
@@ -1321,6 +1444,7 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 					setClaims("", "")
 					public := httptest.NewRecorder()
 					engine.ServeHTTP(public, httptest.NewRequest(http.MethodGet, "/api/site", nil))
+					validateResponse(t, http.MethodGet, "/site", public, "BlogSiteSettingsResponse")
 					if !reflect.DeepEqual(check(t, public, 200, ""), expected) {
 						t.Fatal("public settings read diverged after write")
 					}
