@@ -1124,6 +1124,230 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 
 	// Add the Owner only after the earlier independent resource subtests.
 	owner, ownerID := seed(access.RoleOwner, "active")
+	t.Run("SiteSettingsScope", func(t *testing.T) {
+		// The CI harness creates a database per package. Site settings are a
+		// singleton, so restore the original JSON and timestamp before exit.
+		type siteState struct {
+			JSON string
+			UpdatedAt time.Time
+		}
+		readState := func(t *testing.T) siteState {
+			t.Helper()
+			var state siteState
+			if err := db.QueryRowContext(ctx, "SELECT settings::text, updated_at FROM site_settings WHERE id=1").Scan(&state.JSON, &state.UpdatedAt); err != nil {
+				t.Fatal(err)
+			}
+			return state
+		}
+		original := readState(t)
+		t.Cleanup(func() {
+			res, err := db.ExecContext(context.Background(), "UPDATE site_settings SET settings=$1::jsonb, updated_at=$2 WHERE id=1", original.JSON, original.UpdatedAt)
+			if err != nil {
+				t.Errorf("restore site fixture: %v", err)
+				return
+			}
+			if n, err := res.RowsAffected(); err != nil || n != 1 {
+				t.Errorf("restore site fixture affected %d rows: %v", n, err)
+			}
+		})
+		auditCount := func(t *testing.T) int {
+			t.Helper()
+			var count int
+			if err := db.QueryRowContext(ctx, "SELECT count(*) FROM blog_authorization_audits WHERE actor_principal_id=ANY($1) AND action='PUT /api/admin/settings'", pq.Array(ids)).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			return count
+		}
+		setClaims := func(subject, mode string) {
+			claims = nil
+			if subject == "" {
+				return
+			}
+			acr, age := "urn:gouno:aal2", time.Duration(0)
+			if mode == "aal1" {
+				acr = "urn:gouno:aal1"
+			}
+			if mode == "stale" {
+				age = 20 * time.Minute
+			}
+			claims = jwt.MapClaims{
+				"iss": issuer, "sub": subject, "roles": []any{"admin"},
+				"acr": acr, "amr": []string{"totp"}, "auth_time": time.Now().Add(-age).Unix(),
+			}
+		}
+		type envelope struct {
+			Code int                 `json:"code"`
+			Message string           `json:"message"`
+			Data json.RawMessage      `json:"data"`
+		}
+		check := func(t *testing.T, rec *httptest.ResponseRecorder, want int, message string) map[string]string {
+			t.Helper()
+			var response envelope
+			if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || rec.Code != want || response.Code != want {
+				t.Fatalf("unexpected settings response status=%d code=%d want=%d err=%v", rec.Code, response.Code, want, err)
+			}
+			if want != http.StatusOK {
+				if response.Message != message || (len(response.Data) != 0 && string(response.Data) != "null") {
+					t.Fatal("settings denial envelope drift")
+				}
+				return nil
+			}
+			var settings map[string]string
+			if err := json.Unmarshal(response.Data, &settings); err != nil || settings == nil {
+				t.Fatalf("invalid settings data: %v", err)
+			}
+			return settings
+		}
+		decode := func(t *testing.T, state siteState) map[string]string {
+			t.Helper()
+			var settings map[string]string
+			if err := json.Unmarshal([]byte(state.JSON), &settings); err != nil || settings == nil {
+				t.Fatalf("invalid persisted settings: %v", err)
+			}
+			return settings
+		}
+		reads := []struct {
+			name, subject, mode, path, message string
+			want int
+		}{
+			{"public", "", "", "/api/site", "", 200},
+			{"anonymous", "", "", "/api/admin/settings", "Blog BFF session required", 401},
+			{"editor", editor, "", "/api/admin/settings", "forbidden", 403},
+			{"author", author, "", "/api/admin/settings", "forbidden", 403},
+			{"moderator", moderator, "", "/api/admin/settings", "forbidden", 403},
+			{"roleless", roleless, "", "/api/admin/settings", "forbidden", 403},
+			{"unbound", unbound, "", "/api/admin/settings", "forbidden", 403},
+			{"suspended", suspended, "", "/api/admin/settings", "forbidden", 403},
+			{"admin-AAL1", admin, "aal1", "/api/admin/settings", "multi-factor authentication required", 403},
+			{"admin-stale", admin, "stale", "/api/admin/settings", "", 200},
+			{"admin", admin, "", "/api/admin/settings", "", 200},
+			{"owner", owner, "", "/api/admin/settings", "", 200},
+		}
+		for _, tc := range reads {
+			t.Run("read-"+tc.name, func(t *testing.T) {
+				setClaims(tc.subject, tc.mode)
+				before, count := readState(t), auditCount(t)
+				rec := httptest.NewRecorder()
+				engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+				got := check(t, rec, tc.want, tc.message)
+				if tc.want == 200 && !reflect.DeepEqual(got, decode(t, before)) {
+					t.Fatal("settings read does not match persistence")
+				}
+				if !reflect.DeepEqual(before, readState(t)) || auditCount(t) != count {
+					t.Fatal("settings read changed business or write-audit state")
+				}
+			})
+		}
+		writes := []struct {
+			name, subject, mode, message string
+			actor int64
+			want int
+			audited bool
+		}{
+			{"anonymous", "", "", "Blog BFF session required", 0, 401, false},
+			{"editor", editor, "", "forbidden", editorID, 403, false},
+			{"author", author, "", "forbidden", authorID, 403, false},
+			{"moderator", moderator, "", "forbidden", 0, 403, false},
+			{"roleless", roleless, "", "forbidden", rolelessID, 403, false},
+			{"unbound", unbound, "", "forbidden", 0, 403, false},
+			{"suspended", suspended, "", "forbidden", suspendedID, 403, false},
+			{"admin-AAL1", admin, "aal1", "multi-factor authentication required", adminID, 403, false},
+			{"admin-stale", admin, "stale", "recent multi-factor authentication required", adminID, 403, false},
+			{"admin-no-csrf", admin, "no-csrf", "CSRF token mismatch", adminID, 403, false},
+			{"malformed", admin, "malformed", "invalid settings payload", adminID, 400, true},
+			{"empty-title", admin, "empty-title", "站点标题不能为空", adminID, 400, true},
+			{"invalid-rss", admin, "invalid-rss", "RSS 地址格式无效，须为站内路径或 http(s) URL", adminID, 400, true},
+			{"invalid-github", admin, "invalid-github", "GitHub 地址格式无效，须为有效的 http(s) URL", adminID, 400, true},
+			{"invalid-favicon", admin, "invalid-favicon", "站点图标 (Favicon) 地址格式无效", adminID, 400, true},
+			{"admin-update", admin, "", "", adminID, 200, true},
+			{"owner-update", owner, "", "", ownerID, 200, true},
+		}
+		for _, tc := range writes {
+			t.Run("write-"+tc.name, func(t *testing.T) {
+				setClaims(tc.subject, tc.mode)
+				before, count := readState(t), auditCount(t)
+				value := suffix + "-site-" + tc.name
+				payload := map[string]string{"site_description": "  " + value + "  ", "router_fixture_unknown_key": value}
+				switch tc.mode {
+				case "empty-title":
+					payload["site_title"] = "  "
+				case "invalid-rss":
+					payload["rss_url"] = "//example.invalid"
+				case "invalid-github":
+					payload["github_url"] = "/relative"
+				case "invalid-favicon":
+					payload["favicon_url"] = "//example.invalid"
+				}
+				body, err := json.Marshal(payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.mode == "malformed" {
+					body = []byte("{")
+				}
+				req := httptest.NewRequest(http.MethodPut, "/api/admin/settings", bytes.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				if tc.mode != "no-csrf" {
+					tokenRec := httptest.NewRecorder()
+					engine.ServeHTTP(tokenRec, httptest.NewRequest(http.MethodGet, "/test/alive", nil))
+					var token *http.Cookie
+					for _, cookie := range tokenRec.Result().Cookies() {
+						if cookie.Name == middleware.BlogCSRFCookie {
+							token = cookie
+							break
+						}
+					}
+					if tokenRec.Code != http.StatusOK || token == nil || token.Value == "" {
+						t.Fatal("CSRF issuance control failed")
+					}
+					req.AddCookie(token)
+					req.Header.Set("X-CSRF-Token", token.Value)
+				}
+				rec := httptest.NewRecorder()
+				engine.ServeHTTP(rec, req)
+				got := check(t, rec, tc.want, tc.message)
+				after := readState(t)
+				if tc.want != 200 {
+					if !reflect.DeepEqual(before, after) {
+						t.Fatal("rejected settings write changed the singleton")
+					}
+				} else {
+					expected := decode(t, before)
+					expected["site_description"] = value
+					if !reflect.DeepEqual(expected, decode(t, after)) || !reflect.DeepEqual(got, expected) || after.UpdatedAt.Before(before.UpdatedAt) {
+						t.Fatal("settings update did not preserve merge, trim and allowlist semantics")
+					}
+					// A fresh anonymous request sees the persisted public settings.
+					setClaims("", "")
+					public := httptest.NewRecorder()
+					engine.ServeHTTP(public, httptest.NewRequest(http.MethodGet, "/api/site", nil))
+					if !reflect.DeepEqual(check(t, public, 200, ""), expected) {
+						t.Fatal("public settings read diverged after write")
+					}
+				}
+				wantCount := count
+				if tc.audited {
+					wantCount++
+				}
+				if auditCount(t) != wantCount {
+					t.Fatal("unexpected settings write audit count")
+				}
+				if tc.audited {
+					var actor int64
+					var result, digest string
+					err := db.QueryRowContext(ctx, "SELECT actor_principal_id,result,session_id FROM blog_authorization_audits WHERE actor_principal_id=ANY($1) AND action='PUT /api/admin/settings' ORDER BY id DESC LIMIT 1", pq.Array(ids)).Scan(&actor, &result, &digest)
+					wantResult := "failed"
+					if tc.want == 200 {
+						wantResult = "success"
+					}
+					if err != nil || actor != tc.actor || result != wantResult || digest != fmt.Sprintf("%x", sha256.Sum256([]byte(session))) {
+						t.Fatalf("settings write audit drift: %v", err)
+					}
+				}
+			})
+		}
+	})
+
 	t.Run("MembershipWrite", func(t *testing.T) {
 		type memberState struct {
 			Display, Status string
