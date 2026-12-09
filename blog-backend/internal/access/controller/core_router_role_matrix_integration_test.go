@@ -3,6 +3,7 @@ package controller_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -96,13 +97,13 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 		}
 		return sub, id
 	}
-	admin, _ := seed(access.RoleAdmin, "active")
+	admin, adminID := seed(access.RoleAdmin, "active")
 	editor, editorID := seed(access.RoleEditor, "active")
 	author, authorID := seed(access.RoleAuthor, "active")
 	moderator, _ := seed(access.RoleModerator, "active")
-	roleless, _ := seed("", "active")
+	roleless, rolelessID := seed("", "active")
 	unbound, _ := seed("", "")
-	suspended, _ := seed(access.RoleAdmin, "suspended")
+	suspended, suspendedID := seed(access.RoleAdmin, "suspended")
 	engine := gin.New()
 	var claims jwt.MapClaims
 	const session = "synthetic-session-handle"
@@ -1116,6 +1117,224 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 					afterHistory[0].Content != before.Content || afterHistory[0].PostID != before.ID ||
 					!reflect.DeepEqual(afterHistory[1:], beforeHistory) {
 					t.Fatal("restore did not retain the replaced revision and immutable history")
+				}
+			})
+		}
+	})
+
+	// Add the Owner only after the earlier independent resource subtests.
+	owner, ownerID := seed(access.RoleOwner, "active")
+	t.Run("MembershipWrite", func(t *testing.T) {
+		type memberState struct {
+			Display, Status string
+			Version         int64
+			Roles           pq.StringArray
+		}
+		readMembers := func(t *testing.T) map[int64]memberState {
+			t.Helper()
+			out := make(map[int64]memberState)
+			for _, id := range []int64{adminID, ownerID, rolelessID, suspendedID} {
+				var state memberState
+				err := db.QueryRowContext(ctx, `SELECT p.display_name,m.status,m.authorization_version,
+					ARRAY(SELECT role FROM blog_role_bindings WHERE membership_id=m.id ORDER BY role)
+					FROM blog_principals p JOIN blog_memberships m ON m.principal_id=p.id WHERE p.id=$1`, id).
+					Scan(&state.Display, &state.Status, &state.Version, &state.Roles)
+				if err != nil {
+					t.Fatalf("read membership fixture: %v", err)
+				}
+				out[id] = state
+			}
+			return out
+		}
+		type auditRow struct {
+			Actor, Target                      int64
+			Action, Result, RequestID, Session string
+		}
+		readAudits := func(t *testing.T) []auditRow {
+			t.Helper()
+			rows, err := db.QueryContext(ctx, `SELECT actor_principal_id,COALESCE(target_principal_id,0),
+				action,result,COALESCE(request_id,''),COALESCE(session_id,'')
+				FROM blog_authorization_audits WHERE actor_principal_id=ANY($1) ORDER BY id`, pq.Array(ids))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			out := make([]auditRow, 0)
+			for rows.Next() {
+				var row auditRow
+				if err := rows.Scan(&row.Actor, &row.Target, &row.Action, &row.Result, &row.RequestID, &row.Session); err != nil {
+					t.Fatal(err)
+				}
+				out = append(out, row)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+
+		// The explicit cases pin middleware ordering, domain-only Owner checks,
+		// transactional membership effects and the distinct post-handler audit.
+		cases := []struct {
+			name, subject, mode, message, business string
+			actor, target                         int64
+			transfer, httpAudit                   bool
+			want                                  int
+		}{
+			{"anonymous", "", "", "Blog BFF session required", "", 0, rolelessID, false, false, 401},
+			{"editor", editor, "", "forbidden", "", editorID, rolelessID, false, false, 403},
+			{"roleless", roleless, "", "forbidden", "", rolelessID, rolelessID, false, false, 403},
+			{"suspended", suspended, "", "forbidden", "", suspendedID, rolelessID, false, false, 403},
+			{"admin-AAL1", admin, "aal1", "multi-factor authentication required", "", adminID, rolelessID, false, false, 403},
+			{"admin-stale", admin, "stale", "recent multi-factor authentication required", "", adminID, rolelessID, false, false, 403},
+			{"admin-no-csrf", admin, "no-csrf", "CSRF token mismatch", "", adminID, rolelessID, false, false, 403},
+			{"invalid-status", admin, "invalid-status", "invalid membership request", "", adminID, rolelessID, false, true, 400},
+			{"invalid-role", admin, "invalid-role", "invalid membership request", "", adminID, rolelessID, false, true, 400},
+			{"admin-grant-owner", admin, "grant-owner", "owner role changes require an owner", "membership_update_denied", adminID, rolelessID, false, true, 403},
+			{"admin-edit-owner", admin, "", "owner role changes require an owner", "membership_update_denied", adminID, ownerID, false, true, 403},
+			{"admin-self-escalation", admin, "grant-owner", "cannot grant owner to yourself", "", adminID, adminID, false, true, 403},
+			{"admin-transfer", admin, "", "owner role changes require an owner", "", adminID, rolelessID, true, true, 403},
+			{"owner-transfer-inactive", owner, "", "target must be an active member", "", ownerID, suspendedID, true, true, 400},
+			{"owner-transfer-stale", owner, "stale", "recent multi-factor authentication required", "", ownerID, rolelessID, true, false, 403},
+			{"admin-update", admin, "", "", "membership_updated", adminID, rolelessID, false, true, 200},
+			{"owner-transfer", owner, "", "", "owner_transferred", ownerID, rolelessID, true, true, 200},
+			{"former-owner-transfer", owner, "", "owner role changes require an owner", "", ownerID, adminID, true, true, 403},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				before, priorAudits := readMembers(t), readAudits(t)
+				claims = nil
+				if tc.subject != "" {
+					acr, age := "urn:gouno:aal2", time.Duration(0)
+					if tc.mode == "aal1" {
+						acr = "urn:gouno:aal1"
+					}
+					if tc.mode == "stale" {
+						age = 20 * time.Minute
+					}
+					claims = jwt.MapClaims{
+						"iss": issuer, "sub": tc.subject, "roles": []any{"admin"},
+						"acr": acr, "amr": []string{"totp"}, "auth_time": time.Now().Add(-age).Unix(),
+					}
+				}
+				display, status := suffix+"-"+tc.name, "active"
+				roles := []string{access.RoleModerator}
+				switch tc.mode {
+				case "invalid-status":
+					status = "invalid"
+				case "invalid-role":
+					roles = []string{"invalid"}
+				case "grant-owner":
+					roles = []string{access.RoleOwner}
+				}
+				payload := map[string]any{"display_name": display, "status": status, "roles": roles, "reason": "isolated router fixture"}
+				method, path := http.MethodPut, fmt.Sprintf("/api/admin/members/%d", tc.target)
+				auditAction := "PUT /api/admin/members/:principalID"
+				if tc.transfer {
+					method, path = http.MethodPost, path+"/transfer-owner"
+					payload = map[string]any{"reason": "isolated router fixture"}
+					auditAction = "POST /api/admin/members/:principalID/transfer-owner"
+				}
+				body, err := json.Marshal(payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				requestID := suffix + "-" + tc.name
+				req := httptest.NewRequest(method, path, bytes.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-Request-ID", requestID)
+				if tc.mode != "no-csrf" {
+					tokenRec := httptest.NewRecorder()
+					engine.ServeHTTP(tokenRec, httptest.NewRequest(http.MethodGet, "/test/alive", nil))
+					var token *http.Cookie
+					for _, cookie := range tokenRec.Result().Cookies() {
+						if cookie.Name == middleware.BlogCSRFCookie {
+							token = cookie
+							break
+						}
+					}
+					if tokenRec.Code != http.StatusOK || token == nil || token.Value == "" {
+						t.Fatal("CSRF issuance control failed")
+					}
+					req.AddCookie(token)
+					req.Header.Set("X-CSRF-Token", token.Value)
+				}
+				rec := httptest.NewRecorder()
+				engine.ServeHTTP(rec, req)
+				var envelope struct {
+					Code    int             `json:"code"`
+					Message string          `json:"message"`
+					Data    json.RawMessage `json:"data"`
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil || rec.Code != tc.want || envelope.Code != tc.want {
+					t.Fatalf("unexpected response status=%d code=%d want=%d err=%v", rec.Code, envelope.Code, tc.want, err)
+				}
+				if tc.want != http.StatusOK {
+					if envelope.Message != tc.message || (len(envelope.Data) != 0 && string(envelope.Data) != "null") {
+						t.Fatal("rejected membership response drift")
+					}
+				} else {
+					var data map[string]bool
+					key := "updated"
+					if tc.transfer {
+						key = "transferred"
+					}
+					if err := json.Unmarshal(envelope.Data, &data); err != nil || !data[key] {
+						t.Fatal("missing successful membership acknowledgement")
+					}
+					target := before[tc.target]
+					target.Version++
+					if tc.transfer {
+						target.Roles = pq.StringArray{access.RoleModerator, access.RoleOwner}
+						actor := before[tc.actor]
+						actor.Version++
+						actor.Roles = pq.StringArray{access.RoleAdmin}
+						before[tc.actor] = actor
+					} else {
+						target.Display, target.Status = display, status
+						target.Roles = pq.StringArray{access.RoleModerator}
+					}
+					before[tc.target] = target
+				}
+				if !reflect.DeepEqual(before, readMembers(t)) {
+					t.Fatal("membership state diverged from the admitted mutation or denial")
+				}
+
+				// Denials before sensitive-action middleware must not create its
+				// audit. Domain denials can append their documented evidence only.
+				afterAudits := readAudits(t)
+				count := 0
+				if tc.business != "" {
+					count++
+				}
+				if tc.httpAudit {
+					count++
+				}
+				if len(afterAudits) != len(priorAudits)+count || !reflect.DeepEqual(afterAudits[:len(priorAudits)], priorAudits) {
+					t.Fatal("unexpected audit append or modification")
+				}
+				appended := afterAudits[len(priorAudits):]
+				if tc.business != "" {
+					result := "success"
+					if tc.business == "membership_update_denied" {
+						result = "denied"
+					}
+					row := appended[0]
+					if row.Actor != tc.actor || row.Target != tc.target || row.Action != tc.business || row.Result != result || row.RequestID != requestID {
+						t.Fatal("membership transaction audit identity or result drift")
+					}
+					appended = appended[1:]
+				}
+				if tc.httpAudit {
+					result := "failed"
+					if tc.want == http.StatusOK {
+						result = "success"
+					}
+					row := appended[0]
+					if row.Actor != tc.actor || row.Target != 0 || row.Action != auditAction || row.Result != result ||
+						row.Session != fmt.Sprintf("%x", sha256.Sum256([]byte(session))) {
+						t.Fatal("sensitive-action audit identity, session digest or result drift")
+					}
 				}
 			})
 		}
