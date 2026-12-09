@@ -17,6 +17,7 @@ import (
 	"github.com/rushairer/blog-backend/internal/access"
 	analyticsrepository "github.com/rushairer/blog-backend/internal/analytics/repository"
 	analyticsservice "github.com/rushairer/blog-backend/internal/analytics/service"
+	communitydomain "github.com/rushairer/blog-backend/internal/community/domain"
 	communityrepository "github.com/rushairer/blog-backend/internal/community/repository"
 	communityservice "github.com/rushairer/blog-backend/internal/community/service"
 	"github.com/rushairer/blog-backend/internal/media"
@@ -584,6 +585,198 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 				t.Fatalf("admitted delete did not remove fixture: count=%d err=%v", count, err)
 			}
 			request(t, "", http.MethodGet, "/api/pages/"+draftSlug, nil, false, 404, "page not found")
+		})
+	})
+
+	t.Run("NotificationScope", func(t *testing.T) {
+		post := &postdomain.Post{Title: suffix + "-notifications", Slug: suffix + "-notifications", Content: "isolated notification fixture", Status: postdomain.PostStatusPublished}
+		if err := postservice.NewPostService(postRepo).CreatePost(ctx, post); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := db.ExecContext(context.Background(), "DELETE FROM notifications WHERE post_id=$1", post.ID); err != nil {
+				t.Errorf("notification cleanup: %v", err)
+			}
+			if _, err := db.ExecContext(context.Background(), "DELETE FROM posts WHERE id=$1", post.ID); err != nil {
+				t.Errorf("notification Post cleanup: %v", err)
+			}
+		})
+		repo := communityrepository.NewCommunityRepository(db)
+		seedNotification := func(recipient, sender int64) int64 {
+			t.Helper()
+			parent := &communitydomain.Comment{PostID: post.ID, Author: "Recipient", AuthorPrincipalID: &recipient, AuthorType: "user", Content: "parent", Status: "visible", IsVisible: true}
+			if err := repo.CreateComment(ctx, parent); err != nil {
+				t.Fatal(err)
+			}
+			reply := &communitydomain.Comment{PostID: post.ID, ParentID: &parent.ID, Author: "Sender", AuthorPrincipalID: &sender, AuthorType: "user", Content: "reply", Status: "visible", IsVisible: true}
+			if err := repo.CreateComment(ctx, reply); err != nil {
+				t.Fatal(err)
+			}
+			var id int64
+			if err := db.QueryRowContext(ctx, "SELECT id FROM notifications WHERE recipient_principal_id=$1 AND comment_id=$2", recipient, reply.ID).Scan(&id); err != nil || id <= 0 {
+				t.Fatalf("notification fixture: id=%d err=%v", id, err)
+			}
+			return id
+		}
+		own := seedNotification(authorID, editorID)
+		own2 := seedNotification(authorID, editorID)
+		own3 := seedNotification(authorID, editorID)
+		foreign := seedNotification(editorID, authorID)
+		const root = "/api/me/notifications"
+		type envelope struct {
+			Code    int             `json:"code"`
+			Message string          `json:"message"`
+			Data    json.RawMessage `json:"data"`
+		}
+		request := func(t *testing.T, subject, method, path string, body []byte, csrf bool, want int, message string) envelope {
+			t.Helper()
+			claims = nil
+			if subject != "" {
+				claims = jwt.MapClaims{"iss": issuer, "sub": subject, "roles": []any{"admin"}, "acr": "urn:gouno:aal1", "auth_time": time.Now().Unix()}
+			}
+			req := httptest.NewRequest(method, path, bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			if csrf {
+				tokenRec := httptest.NewRecorder()
+				engine.ServeHTTP(tokenRec, httptest.NewRequest(http.MethodGet, "/api/posts/"+post.Slug, nil))
+				var token *http.Cookie
+				for _, cookie := range tokenRec.Result().Cookies() {
+					if cookie.Name == middleware.BlogCSRFCookie {
+						token = cookie
+						break
+					}
+				}
+				if tokenRec.Code != http.StatusOK || token == nil || token.Value == "" {
+					t.Fatal("CSRF issuance control failed")
+				}
+				req.AddCookie(token)
+				req.Header.Set("X-CSRF-Token", token.Value)
+			}
+			rec := httptest.NewRecorder()
+			engine.ServeHTTP(rec, req)
+			var got envelope
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != want {
+				t.Fatalf("notification response status=%d want=%d decode=%v", rec.Code, want, err)
+			}
+			if want >= 400 && (got.Code != want || got.Message != message || (len(got.Data) != 0 && string(got.Data) != "null")) {
+				t.Fatal("notification denial envelope drift")
+			}
+			return got
+		}
+		state := func(t *testing.T, principalID int64) map[int64]bool {
+			t.Helper()
+			items, unread, err := repo.ListNotifications(ctx, principalID, 100, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := make(map[int64]bool, len(items))
+			unreadCount := 0
+			for _, item := range items {
+				result[item.ID] = item.ReadAt != nil
+				if item.ReadAt == nil {
+					unreadCount++
+				}
+			}
+			if unread != unreadCount {
+				t.Fatal("unread count differs from fixture rows")
+			}
+			return result
+		}
+		assertState := func(t *testing.T, expected map[int64]bool) {
+			t.Helper()
+			if !reflect.DeepEqual(state(t, authorID), expected) || !reflect.DeepEqual(state(t, editorID), map[int64]bool{foreign: false}) {
+				t.Fatal("notification operation violated persisted recipient scope or read state")
+			}
+		}
+		allUnread := map[int64]bool{own: false, own2: false, own3: false}
+		assertState(t, allUnread)
+		for _, tc := range []struct {
+			name, subject string
+			expected      map[int64]bool
+		}{
+			{"author-list", author, allUnread},
+			{"editor-list", editor, map[int64]bool{foreign: false}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got := request(t, tc.subject, http.MethodGet, root, nil, false, 200, "")
+				var data struct {
+					List   []*communitydomain.Notification `json:"list"`
+					Unread int                             `json:"unread"`
+				}
+				if err := json.Unmarshal(got.Data, &data); err != nil {
+					t.Fatal(err)
+				}
+				actual := make(map[int64]bool, len(data.List))
+				for _, item := range data.List {
+					if item == nil {
+						t.Fatal("nil notification")
+					}
+					actual[item.ID] = item.ReadAt != nil
+				}
+				if len(data.List) != len(tc.expected) || !reflect.DeepEqual(actual, tc.expected) || data.Unread != len(tc.expected) {
+					t.Fatal("list exposed another recipient or lost own notification")
+				}
+			})
+		}
+		for _, tc := range []struct {
+			name, subject, method, path, message string
+			csrf                                 bool
+			want                                 int
+		}{
+			{"foreign-read", author, http.MethodPut, fmt.Sprintf("%s/%d/read", root, foreign), "resource not found", true, 404},
+			{"foreign-delete", author, http.MethodDelete, fmt.Sprintf("%s/%d", root, foreign), "resource not found", true, 404},
+			{"anonymous-read", "", http.MethodPut, fmt.Sprintf("%s/%d/read", root, own), "Blog BFF session required", true, 401},
+			{"suspended-read", suspended, http.MethodPut, fmt.Sprintf("%s/%d/read", root, own), "forbidden", true, 403},
+			{"roleless-delete", roleless, http.MethodDelete, fmt.Sprintf("%s/%d", root, own), "forbidden", true, 403},
+			{"no-csrf-read-all", author, http.MethodPut, root + "/read-all", "CSRF token mismatch", false, 403},
+			{"no-csrf-clear", author, http.MethodDelete, root, "CSRF token mismatch", false, 403},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				request(t, tc.subject, tc.method, tc.path, nil, tc.csrf, tc.want, tc.message)
+				assertState(t, allUnread)
+			})
+		}
+		t.Run("read-own", func(t *testing.T) {
+			request(t, author, http.MethodPut, fmt.Sprintf("%s/%d/read", root, own), nil, true, 200, "")
+			assertState(t, map[int64]bool{own: true, own2: false, own3: false})
+		})
+		t.Run("clear-only-read", func(t *testing.T) {
+			got := request(t, author, http.MethodDelete, root+"?only_read=true", nil, true, 200, "")
+			var data struct {
+				Deleted int `json:"deleted_count"`
+			}
+			if err := json.Unmarshal(got.Data, &data); err != nil || data.Deleted != 1 {
+				t.Fatal("clear-only-read count drift")
+			}
+			assertState(t, map[int64]bool{own2: false, own3: false})
+		})
+		t.Run("mixed-batch-delete", func(t *testing.T) {
+			body, err := json.Marshal(map[string][]int64{"ids": {own2, foreign}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request(t, author, http.MethodPost, root+"/batch-delete", body, true, 200, "")
+			assertState(t, map[int64]bool{own3: false})
+		})
+		t.Run("read-all", func(t *testing.T) {
+			request(t, author, http.MethodPut, root+"/read-all", nil, true, 200, "")
+			assertState(t, map[int64]bool{own3: true})
+		})
+		t.Run("delete-own", func(t *testing.T) {
+			request(t, author, http.MethodDelete, fmt.Sprintf("%s/%d", root, own3), nil, true, 200, "")
+			assertState(t, map[int64]bool{})
+		})
+		t.Run("clear-all-alias", func(t *testing.T) {
+			id := seedNotification(authorID, editorID)
+			assertState(t, map[int64]bool{id: false})
+			got := request(t, author, http.MethodDelete, root+"/clear-all", nil, true, 200, "")
+			var data struct {
+				Deleted int `json:"deleted_count"`
+			}
+			if err := json.Unmarshal(got.Data, &data); err != nil || data.Deleted != 1 {
+				t.Fatal("clear-all count drift")
+			}
+			assertState(t, map[int64]bool{})
 		})
 	})
 }
