@@ -83,7 +83,7 @@ func coreResponseContract(t *testing.T) func(*testing.T, string, string, *httpte
 		t.Fatal(err)
 	}
 	schemas := map[string]any{}
-	for _, name := range []string{"BlogCoreErrorResponse", "BlogEmptySuccessResponse", "BlogSiteSettingsResponse", "BlogNotification", "BlogNotificationListResponse"} {
+	for _, name := range []string{"BlogCoreErrorResponse", "BlogEmptySuccessResponse", "BlogSiteSettingsResponse", "BlogNotification", "BlogNotificationListResponse", "BlogPostVersion", "BlogPostVersionListResponse", "BlogRestoredPost", "BlogRestoredPostResponse"} {
 		if spec.Components.Schemas[name] == nil {
 			t.Fatalf("missing Core response schema %s", name)
 		}
@@ -1150,6 +1150,11 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 			if want >= 400 && (got.Message != message || (len(got.Data) != 0 && string(got.Data) != "null")) {
 				t.Fatal("denial did not preserve fixed error or withhold data")
 			}
+			if method == http.MethodGet {
+				validateResponse(t, method, "/admin/posts/{id}/versions", rec, "BlogPostVersionListResponse")
+			} else {
+				validateResponse(t, method, "/admin/posts/{id}/versions/{versionID}/restore", rec, "BlogRestoredPostResponse")
+			}
 			return got
 		}
 		// Author collaboration reads include other and legacy Post histories.
@@ -1180,6 +1185,29 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 				}
 			})
 		}
+		t.Run("empty-history", func(t *testing.T) {
+			p := &postdomain.Post{Title: suffix + "-version-empty", Slug: suffix + "-version-empty", Content: "empty history fixture", Status: postdomain.PostStatusDraft, CreatedByPrincipalID: &authorID}
+			if err := postservice.NewPostService(postRepo).CreatePost(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+			postIDs = append(postIDs, p.ID)
+			got := request(t, author, http.MethodGet, fmt.Sprintf("/api/admin/posts/%d/versions", p.ID), "", false, 200, "")
+			if string(got.Data) != "[]" {
+				t.Fatal("existing Post without history must return an empty array")
+			}
+		})
+		t.Run("invalid-identifiers", func(t *testing.T) {
+			request(t, author, http.MethodGet, "/api/admin/posts/0/versions", "", false, 400, "invalid id")
+			request(t, author, http.MethodPost, fmt.Sprintf("/api/admin/posts/%d/versions/0/restore", own.ID), `{"expected_revision":1}`, true, 400, "invalid versionID")
+		})
+		t.Run("invalid-revision", func(t *testing.T) {
+			before := read(t, own.ID)
+			beforeHistory := history(t, own.ID)
+			request(t, author, http.MethodPost, fmt.Sprintf("/api/admin/posts/%d/versions/%d/restore", own.ID, ownVersion.ID), `{"expected_revision":0}`, true, 400, "请求参数校验失败，请检查填写内容")
+			if !reflect.DeepEqual(before, read(t, own.ID)) || !reflect.DeepEqual(beforeHistory, history(t, own.ID)) {
+				t.Fatal("invalid revision changed Post or its history")
+			}
+		})
 		for _, tc := range []struct {
 			name, subject string
 			target        *postdomain.Post
