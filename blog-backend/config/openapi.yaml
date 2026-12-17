@@ -1488,18 +1488,90 @@ paths:
   /admin/settings:
     get:
       summary: Get editable site settings
+      description: Requires Blog-local ManageSite and AAL2. Recent MFA is not required for this safe read. Returns the same current string-valued settings map as the public site endpoint.
       security:
         - BlogSessionCookie: []
       responses:
         '200':
           description: Site settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogSiteSettingsResponse'
+        '401':
+          description: Blog BFF session required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '403':
+          description: Blog-local permission or AAL2 required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '404':
+          description: Settings resource not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
     put:
       summary: Update allow-listed site settings
+      description: Requires Blog-local ManageSite, AAL2, recent MFA and CSRF protection. Recognized values are validated and merged; unknown keys are ignored. Returns the persisted settings map.
       security:
         - BlogSessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties:
+                type: string
       responses:
         '200':
           description: Updated site settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogSiteSettingsResponse'
+        '400':
+          description: Invalid settings payload or value
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '401':
+          description: Blog BFF session required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '403':
+          description: Blog-local permission, AAL2, recent MFA or CSRF required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '404':
+          description: Settings resource not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
 
   /admin/ai-workflows:
     get:
@@ -2162,7 +2234,7 @@ components:
           type: object
           additionalProperties:
             type: string
-      description: Current public settings map. Keys are not a closed schema.
+      description: Current shared public and administrative settings map. Keys are not a closed schema.
     BlogNotification:
       type: object
       additionalProperties: false

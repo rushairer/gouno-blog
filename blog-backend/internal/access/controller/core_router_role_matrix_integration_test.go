@@ -1404,9 +1404,7 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 				rec := httptest.NewRecorder()
 				engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
 				got := check(t, rec, tc.want, tc.message)
-				if tc.path == "/api/site" {
-					validateResponse(t, http.MethodGet, "/site", rec, "BlogSiteSettingsResponse")
-				}
+				validateResponse(t, http.MethodGet, strings.TrimPrefix(tc.path, "/api"), rec, "BlogSiteSettingsResponse")
 				if tc.want == 200 && !reflect.DeepEqual(got, decode(t, before)) {
 					t.Fatal("settings read does not match persistence")
 				}
@@ -1483,6 +1481,7 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 				rec := httptest.NewRecorder()
 				engine.ServeHTTP(rec, req)
 				got := check(t, rec, tc.want, tc.message)
+				validateResponse(t, http.MethodPut, "/admin/settings", rec, "BlogSiteSettingsResponse")
 				after := readState(t)
 				if tc.want != 200 {
 					if !reflect.DeepEqual(before, after) {
