@@ -333,7 +333,7 @@ paths:
   /posts/{slugOrID}/comments:
     get:
       summary: List visible comments for a post
-      description: Retrieve public comments that an administrator has marked visible under a specific blog post by slug or numeric ID.
+      description: Retrieve visible comments on a published post by slug or numeric ID. Internal principal identity is not returned.
       parameters:
         - name: slugOrID
           in: path
@@ -347,11 +347,26 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/CommentListResponse'
+                $ref: '#/components/schemas/BlogModeratedCommentListResponse'
         '400':
           description: Invalid post identifier
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
         '404':
-          description: Post not found
+          description: Published post not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+
     post:
       summary: Add a comment to a post
       description: Submit a new comment to a specific post by slug or numeric ID. Open to public; newly submitted comments are hidden until an administrator marks them visible.
@@ -383,7 +398,7 @@ paths:
   /posts/{slugOrID}/comments/all:
     get:
       summary: List all comments for a post
-      description: Retrieve all comments for moderation, including pending hidden comments. Requires administrator authentication.
+      description: Retrieve all comments on a published post, including pending and hidden entries. Requires a Blog session with local moderation permission.
       security:
         - BlogSessionCookie: []
       parameters:
@@ -395,19 +410,41 @@ paths:
             type: string
       responses:
         '200':
-          description: List of all comments
+          description: List of comments
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/CommentListResponse'
+                $ref: '#/components/schemas/BlogModeratedCommentListResponse'
         '400':
           description: Invalid post identifier
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
         '401':
-          description: Unauthorized
+          description: Blog session required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
         '403':
-          description: Forbidden
+          description: Local moderation permission required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
         '404':
-          description: Post not found
+          description: Published post not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
 
   /comments/{id}/visibility:
     put:
@@ -443,7 +480,7 @@ paths:
   /comments/{id}:
     delete:
       summary: Delete a comment
-      description: Remove a comment by its unique ID. Requires administrator authentication.
+      description: Remove a comment by its unique ID. Requires a Blog session with local moderation permission and a valid CSRF token.
       security:
         - BlogSessionCookie: []
       parameters:
@@ -456,14 +493,40 @@ paths:
       responses:
         '200':
           description: Comment deleted successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogEmptySuccessResponse'
         '400':
           description: Invalid comment ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
         '401':
-          description: Unauthorized
+          description: Blog session required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
         '403':
-          description: Forbidden
+          description: Local moderation permission or CSRF denial
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
         '404':
           description: Comment not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
 
   /posts/{slugOrID}/community:
     get:
@@ -679,6 +742,7 @@ paths:
   /admin/comments/{id}:
     put:
       summary: Change a comment's moderation status
+      description: Requires a Blog session with local moderation permission and a valid CSRF token.
       security:
         - BlogSessionCookie: []
       parameters:
@@ -701,6 +765,46 @@ paths:
       responses:
         '200':
           description: Moderation status updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogEmptySuccessResponse'
+        '400':
+          description: Invalid comment ID or request body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '401':
+          description: Blog session required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '403':
+          description: Local moderation permission or CSRF denial
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '404':
+          description: Comment not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '413':
+          description: Request body too large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlogCoreErrorResponse'
 
   /posts/{slugOrID}/related:
     get:
@@ -2116,6 +2220,32 @@ components:
         published_at: {type: string, format: date-time}
         scheduled_at: {type: string, format: date-time}
         created_at: {type: string, format: date-time}
+    BlogModeratedComment:
+      type: object
+      additionalProperties: false
+      required: [id, post_id, author, author_type, content, status, is_visible, created_at]
+      properties:
+        id: {type: integer, format: int64, minimum: 1}
+        post_id: {type: integer, format: int64, minimum: 1}
+        parent_id: {type: integer, format: int64, minimum: 1}
+        author: {type: string}
+        author_type: {type: string, enum: [anonymous, user]}
+        content: {type: string}
+        status: {type: string, enum: [pending, visible, hidden]}
+        is_visible: {type: boolean}
+        report_count: {type: integer, minimum: 0}
+        created_at: {type: string, format: date-time}
+      description: Serialized comment without the internal author principal ID.
+    BlogModeratedCommentListResponse:
+      type: object
+      required: [code, message, data]
+      properties:
+        code: {type: integer, enum: [200]}
+        message: {type: string, enum: [success]}
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/BlogModeratedComment'
     BlogPostVersionListResponse:
       type: object
       required: [code, message, data]

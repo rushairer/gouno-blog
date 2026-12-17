@@ -83,7 +83,7 @@ func coreResponseContract(t *testing.T) func(*testing.T, string, string, *httpte
 		t.Fatal(err)
 	}
 	schemas := map[string]any{}
-	for _, name := range []string{"BlogCoreErrorResponse", "BlogEmptySuccessResponse", "BlogSiteSettingsResponse", "BlogNotification", "BlogNotificationListResponse", "BlogPostVersion", "BlogPostVersionListResponse", "BlogRestoredPost", "BlogRestoredPostResponse"} {
+	for _, name := range []string{"BlogCoreErrorResponse", "BlogEmptySuccessResponse", "BlogSiteSettingsResponse", "BlogNotification", "BlogNotificationListResponse", "BlogPostVersion", "BlogPostVersionListResponse", "BlogRestoredPost", "BlogRestoredPostResponse", "BlogModeratedComment", "BlogModeratedCommentListResponse"} {
 		if spec.Components.Schemas[name] == nil {
 			t.Fatalf("missing Core response schema %s", name)
 		}
@@ -963,6 +963,20 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 			if want >= 400 && (got.Code != want || got.Message != message || (len(got.Data) != 0 && string(got.Data) != "null")) {
 				t.Fatal("moderation denial envelope drift")
 			}
+			switch method {
+			case http.MethodGet:
+				template := "/posts/{slugOrID}/comments"
+				if strings.HasSuffix(path, "/all") {
+					template += "/all"
+				}
+				validateResponse(t, method, template, rec, "BlogModeratedCommentListResponse")
+			case http.MethodPut:
+				validateResponse(t, method, "/admin/comments/{id}", rec, "BlogEmptySuccessResponse")
+			case http.MethodDelete:
+				validateResponse(t, method, "/comments/{id}", rec, "BlogEmptySuccessResponse")
+			default:
+				t.Fatalf("unexpected moderation method %s", method)
+			}
 			return got
 		}
 		assertState := func(t *testing.T, status string, notifications int) {
@@ -1032,6 +1046,17 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 				assertState(t, "pending", 0)
 			})
 		}
+		t.Run("invalid-id", func(t *testing.T) {
+			request(t, moderator, http.MethodPut, "/api/admin/comments/0", approve, true, 400, "invalid id")
+			request(t, moderator, http.MethodDelete, "/api/comments/0", "", true, 400, "invalid id")
+			assertState(t, "pending", 0)
+		})
+		t.Run("missing-post", func(t *testing.T) {
+			path := "/api/posts/" + suffix + "-missing/comments"
+			request(t, "", http.MethodGet, path, "", false, 404, "resource not found")
+			request(t, moderator, http.MethodGet, path+"/all", "", false, 404, "resource not found")
+			assertState(t, "pending", 0)
+		})
 		t.Run("invalid-status", func(t *testing.T) {
 			request(t, moderator, http.MethodPut, moderatePath, `{"status":"invalid"}`, true, 400, "invalid request")
 			assertState(t, "pending", 0)
@@ -1058,6 +1083,7 @@ func TestCoreRouterRoleMatrixIntegration(t *testing.T) {
 			}
 			checkList(t, request(t, moderator, http.MethodGet, publicPath+"/all", "", false, 200, ""), false)
 			request(t, moderator, http.MethodDelete, deletePath, "", true, 404, "resource not found")
+			request(t, moderator, http.MethodPut, moderatePath, approve, true, 404, "resource not found")
 		})
 	})
 
